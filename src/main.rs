@@ -1,0 +1,905 @@
+mod config;
+mod doh;
+mod http;
+mod providers;
+mod rrset;
+mod secrets;
+
+use anyhow::{Context, Result, bail};
+use clap::{Args, Parser, Subcommand};
+use config::{Account, Config, Domain, normalize_domain};
+use providers::Provider;
+use rrset::{Op, PlanOptions, RRset, ZoneFile, canonical, plan, relative};
+use std::collections::BTreeMap;
+use std::io::{IsTerminal, Write};
+use std::path::PathBuf;
+
+#[derive(Parser)]
+#[command(
+    name = "zonectl",
+    version,
+    about = "One CLI for DNS across every registrar you use"
+)]
+struct Cli {
+    #[arg(
+        long,
+        global = true,
+        env = "ZONECTL_CONFIG",
+        help = "Config file (default: ~/.config/zonectl/config.toml)"
+    )]
+    config: Option<PathBuf>,
+    #[arg(long, global = true, help = "Print JSON instead of tables")]
+    json: bool,
+    #[command(subcommand)]
+    cmd: Cmd,
+}
+
+#[derive(Subcommand)]
+enum Cmd {
+    #[command(subcommand, about = "Provider logins")]
+    Account(AccountCmd),
+    #[command(subcommand, about = "Tracked domains and their groups")]
+    Domain(DomainCmd),
+    #[command(about = "List groups and how many domains are in each")]
+    Groups,
+    #[command(about = "Show a domain's records")]
+    Records {
+        domain: String,
+        #[arg(long = "type", short)]
+        rtype: Option<String>,
+        #[arg(long, short)]
+        name: Option<String>,
+    },
+    #[command(about = "Replace the values of one name+type")]
+    Set {
+        domain: String,
+        rtype: String,
+        name: String,
+        #[arg(required = true)]
+        values: Vec<String>,
+        #[command(flatten)]
+        w: Write_,
+    },
+    #[command(about = "Add a value to one name+type, keeping the others")]
+    Add {
+        domain: String,
+        rtype: String,
+        name: String,
+        value: String,
+        #[command(flatten)]
+        w: Write_,
+    },
+    #[command(about = "Remove one value, or the whole name+type")]
+    Rm {
+        domain: String,
+        rtype: String,
+        name: String,
+        value: Option<String>,
+        #[arg(long)]
+        yes: bool,
+    },
+    #[command(about = "Make a domain match a TOML file of [[record]] entries")]
+    Apply {
+        domain: String,
+        #[arg(long, short)]
+        file: PathBuf,
+        #[arg(
+            long,
+            help = "Delete records of the types in the file that the file doesn't list"
+        )]
+        prune: bool,
+        #[arg(long, help = "Delete every record the file doesn't list")]
+        prune_all: bool,
+        #[arg(long)]
+        dry_run: bool,
+        #[arg(long)]
+        yes: bool,
+    },
+    #[command(about = "Print a domain as a TOML file `apply` accepts")]
+    Export { domain: String },
+    #[command(about = "Search records across every tracked domain")]
+    Find {
+        pattern: String,
+        #[arg(long, short)]
+        group: Option<String>,
+    },
+    #[command(about = "Query public DNS (over HTTPS) to see what's live")]
+    Lookup {
+        name: String,
+        #[arg(default_value = "A")]
+        rtype: String,
+    },
+}
+
+#[derive(Args)]
+struct Write_ {
+    #[arg(long)]
+    ttl: Option<u32>,
+    #[arg(long)]
+    yes: bool,
+}
+
+#[derive(Subcommand)]
+enum AccountCmd {
+    #[command(
+        about = "Add or update an account; prompts for keys and saves them to the OS keychain"
+    )]
+    Add {
+        name: String,
+        #[arg(long, short)]
+        provider: String,
+        #[arg(long = "option", value_parser = kv, help = "Provider option, e.g. username=jamie")]
+        options: Vec<(String, String)>,
+        #[arg(long = "secret", value_parser = kv, help = "Read a key from op://vault/item/field or env:VAR instead of the keychain")]
+        secrets: Vec<(String, String)>,
+    },
+    List,
+    #[command(about = "Check an account's credentials by listing its domains")]
+    Test {
+        name: String,
+    },
+    Remove {
+        name: String,
+    },
+    #[command(about = "List supported providers and what each needs")]
+    Providers,
+}
+
+#[derive(Subcommand)]
+enum DomainCmd {
+    Add {
+        domain: String,
+        #[arg(long, short)]
+        account: String,
+        #[arg(long, short, default_value = "personal")]
+        group: String,
+    },
+    #[command(about = "Track every domain an account can see")]
+    Import {
+        account: String,
+        #[arg(long, short, default_value = "personal")]
+        group: String,
+    },
+    List {
+        #[arg(long, short)]
+        group: Option<String>,
+    },
+    #[command(about = "Move domains to another group")]
+    Move {
+        #[arg(required = true)]
+        domains: Vec<String>,
+        #[arg(long, short)]
+        group: String,
+    },
+    Remove {
+        domain: String,
+    },
+}
+
+fn kv(s: &str) -> Result<(String, String), String> {
+    s.split_once('=')
+        .map(|(k, v)| (k.trim().to_string(), v.trim().to_string()))
+        .ok_or_else(|| format!("expected key=value, got {s}"))
+}
+
+fn color(code: &str, s: &str) -> String {
+    if std::io::stdout().is_terminal() && std::env::var_os("NO_COLOR").is_none() {
+        format!("\x1b[{code}m{s}\x1b[0m")
+    } else {
+        s.to_string()
+    }
+}
+
+fn table(rows: &[Vec<String>]) {
+    let widths: Vec<usize> = (0..rows.first().map_or(0, Vec::len))
+        .map(|i| rows.iter().map(|r| r[i].chars().count()).max().unwrap_or(0))
+        .collect();
+    for (n, r) in rows.iter().enumerate() {
+        let line: Vec<String> = r
+            .iter()
+            .zip(&widths)
+            .map(|(c, w)| format!("{c:<w$}"))
+            .collect();
+        let line = line.join("  ").trim_end().to_string();
+        println!("{}", if n == 0 { color("2", &line) } else { line });
+    }
+}
+
+fn print_sets(sets: &[RRset]) {
+    let mut rows = vec![vec![
+        "NAME".into(),
+        "TYPE".into(),
+        "TTL".into(),
+        "VALUE".into(),
+    ]];
+    for s in sets {
+        for v in &s.values {
+            let ttl = s.ttl.map(|t| t.to_string()).unwrap_or_else(|| "-".into());
+            let name = if s.readonly {
+                format!("{} {}", s.name, color("2", "(managed)"))
+            } else {
+                s.name.clone()
+            };
+            rows.push(vec![name, s.rtype.clone(), ttl, v.clone()]);
+        }
+    }
+    table(&rows);
+}
+
+fn print_plan(domain: &str, ops: &[Op]) {
+    println!("{}", color("1", domain));
+    for op in ops {
+        let ttl = |s: &RRset| s.ttl.map(|t| format!(" ttl {t}")).unwrap_or_default();
+        match op {
+            Op::Create(s) => println!(
+                "  {} {} {}{} = {}",
+                color("32", "+"),
+                s.name,
+                s.rtype,
+                ttl(s),
+                s.values.join(", ")
+            ),
+            Op::Delete(s) => println!(
+                "  {} {} {} = {}",
+                color("31", "-"),
+                s.name,
+                s.rtype,
+                s.values.join(", ")
+            ),
+            Op::Update { before, after } => {
+                println!(
+                    "  {} {} {}{}",
+                    color("33", "~"),
+                    after.name,
+                    after.rtype,
+                    ttl(after)
+                );
+                for v in &before.values {
+                    if !after
+                        .values
+                        .iter()
+                        .any(|a| canonical(&after.rtype, a) == canonical(&after.rtype, v))
+                    {
+                        println!("      {}", color("31", &format!("- {v}")));
+                    }
+                }
+                for v in &after.values {
+                    if !before
+                        .values
+                        .iter()
+                        .any(|b| canonical(&after.rtype, b) == canonical(&after.rtype, v))
+                    {
+                        println!("      {}", color("32", &format!("+ {v}")));
+                    }
+                }
+                if before.ttl != after.ttl {
+                    println!(
+                        "      ttl {} -> {}",
+                        before.ttl.map_or("-".into(), |t| t.to_string()),
+                        after.ttl.map_or("-".into(), |t| t.to_string())
+                    );
+                }
+            }
+        }
+    }
+}
+
+fn confirm(yes: bool, prompt: &str) -> Result<()> {
+    if yes {
+        return Ok(());
+    }
+    if !std::io::stdin().is_terminal() {
+        bail!("not a terminal; pass --yes to apply without confirming");
+    }
+    print!("{prompt} [y/N] ");
+    std::io::stdout().flush()?;
+    let mut answer = String::new();
+    std::io::stdin().read_line(&mut answer)?;
+    if !matches!(answer.trim(), "y" | "Y" | "yes") {
+        bail!("cancelled");
+    }
+    Ok(())
+}
+
+fn open(cfg: &Config, domain: &str) -> Result<(String, Box<dyn Provider>)> {
+    let (name, d) = cfg.domain(domain)?;
+    let provider = providers::build(&d.account, cfg.account(&d.account)?)?;
+    Ok((name, provider))
+}
+
+fn change(
+    cfg: &Config,
+    domain: &str,
+    json: bool,
+    yes: bool,
+    edit: impl FnOnce(&[RRset]) -> Result<Vec<Op>>,
+) -> Result<()> {
+    let (zone, p) = open(cfg, domain)?;
+    let existing = p.list(&zone)?;
+    let ops = edit(&existing)?;
+    if ops.is_empty() {
+        println!("{zone} already matches; nothing to change");
+        return Ok(());
+    }
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&ops.iter().map(op_json).collect::<Vec<_>>())?
+        );
+    } else {
+        print_plan(&zone, &ops);
+    }
+    if !p.writable() {
+        return p.apply(&zone, &ops);
+    }
+    confirm(
+        yes,
+        &format!(
+            "Apply {} change{} to {zone}?",
+            ops.len(),
+            if ops.len() == 1 { "" } else { "s" }
+        ),
+    )?;
+    p.apply(&zone, &ops)?;
+    println!("{} {zone} updated", color("32", "✓"));
+    Ok(())
+}
+
+fn op_json(op: &Op) -> serde_json::Value {
+    match op {
+        Op::Create(s) => serde_json::json!({ "op": "create", "set": s }),
+        Op::Delete(s) => serde_json::json!({ "op": "delete", "set": s }),
+        Op::Update { before, after } => {
+            serde_json::json!({ "op": "update", "before": before, "after": after })
+        }
+    }
+}
+
+fn desired(zone: &str, rtype: &str, name: &str, ttl: Option<u32>, values: Vec<String>) -> RRset {
+    RRset::new(&relative(name, zone), rtype, ttl, values)
+}
+
+fn main() {
+    if let Err(e) = run(Cli::parse()) {
+        eprintln!("{} {e:#}", color("31", "error:"));
+        std::process::exit(1);
+    }
+}
+
+fn run(cli: Cli) -> Result<()> {
+    let mut cfg = Config::load(cli.config)?;
+    let json = cli.json;
+    match cli.cmd {
+        Cmd::Account(c) => account(&mut cfg, c, json),
+        Cmd::Domain(c) => domain(&mut cfg, c, json),
+        Cmd::Groups => {
+            let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
+            for d in cfg.domains.values() {
+                *counts.entry(&d.group).or_default() += 1;
+            }
+            if json {
+                println!("{}", serde_json::to_string_pretty(&counts)?);
+            } else {
+                let mut rows = vec![vec!["GROUP".into(), "DOMAINS".into()]];
+                rows.extend(
+                    counts
+                        .iter()
+                        .map(|(g, n)| vec![g.to_string(), n.to_string()]),
+                );
+                table(&rows);
+            }
+            Ok(())
+        }
+        Cmd::Records {
+            domain,
+            rtype,
+            name,
+        } => {
+            let (zone, p) = open(&cfg, &domain)?;
+            let name = name.map(|n| relative(&n, &zone));
+            let sets: Vec<RRset> = p
+                .list(&zone)?
+                .into_iter()
+                .filter(|s| {
+                    rtype
+                        .as_ref()
+                        .is_none_or(|t| s.rtype.eq_ignore_ascii_case(t))
+                })
+                .filter(|s| name.as_ref().is_none_or(|n| &s.name == n))
+                .collect();
+            if json {
+                println!("{}", serde_json::to_string_pretty(&sets)?);
+            } else {
+                print_sets(&sets);
+            }
+            Ok(())
+        }
+        Cmd::Set {
+            domain,
+            rtype,
+            name,
+            values,
+            w,
+        } => change(&cfg, &domain, json, w.yes, |existing| {
+            let zone = cfg.domain(&domain)?.0;
+            plan(
+                existing,
+                &[desired(&zone, &rtype, &name, w.ttl, values)],
+                &PlanOptions {
+                    prune: false,
+                    prune_all: false,
+                },
+            )
+        }),
+        Cmd::Add {
+            domain,
+            rtype,
+            name,
+            value,
+            w,
+        } => change(&cfg, &domain, json, w.yes, |existing| {
+            let zone = cfg.domain(&domain)?.0;
+            let mut d = desired(&zone, &rtype, &name, w.ttl, vec![]);
+            let mut values = existing
+                .iter()
+                .find(|s| s.key() == d.key())
+                .map(|s| s.values.clone())
+                .unwrap_or_default();
+            values.push(value);
+            d.values = values;
+            plan(
+                existing,
+                &[d],
+                &PlanOptions {
+                    prune: false,
+                    prune_all: false,
+                },
+            )
+        }),
+        Cmd::Rm {
+            domain,
+            rtype,
+            name,
+            value,
+            yes,
+        } => change(&cfg, &domain, json, yes, |existing| {
+            let zone = cfg.domain(&domain)?.0;
+            let key = desired(&zone, &rtype, &name, None, vec![]).key();
+            let Some(current) = existing.iter().find(|s| s.key() == key) else {
+                bail!("{} {} doesn't exist on {zone}", key.0, key.1)
+            };
+            if current.is_system() {
+                bail!(
+                    "{} {} is managed by the provider and can't be changed here",
+                    key.0,
+                    key.1
+                );
+            }
+            let rest: Vec<String> = match &value {
+                None => vec![],
+                Some(v) => {
+                    let c = canonical(&key.1, v);
+                    if !current.values.iter().any(|x| canonical(&key.1, x) == c) {
+                        bail!(
+                            "{} {} has no value {v}; it has {}",
+                            key.0,
+                            key.1,
+                            current.values.join(", ")
+                        );
+                    }
+                    current
+                        .values
+                        .iter()
+                        .filter(|x| canonical(&key.1, x) != c)
+                        .cloned()
+                        .collect()
+                }
+            };
+            Ok(if rest.is_empty() {
+                vec![Op::Delete(current.clone())]
+            } else {
+                vec![Op::Update {
+                    before: current.clone(),
+                    after: RRset {
+                        values: rest,
+                        ..current.clone()
+                    },
+                }]
+            })
+        }),
+        Cmd::Apply {
+            domain,
+            file,
+            prune,
+            prune_all,
+            dry_run,
+            yes,
+        } => {
+            let text = std::fs::read_to_string(&file)
+                .with_context(|| format!("couldn't read {}", file.display()))?;
+            let zf: ZoneFile = toml::from_str(&text)
+                .with_context(|| format!("couldn't parse {}", file.display()))?;
+            let zone = cfg.domain(&domain)?.0;
+            let wanted: Vec<RRset> = zf
+                .records
+                .iter()
+                .map(|r| desired(&zone, &r.rtype, &r.name, r.ttl, r.values.clone()))
+                .collect();
+            let opts = PlanOptions {
+                prune: prune || prune_all,
+                prune_all,
+            };
+            if dry_run {
+                let (_, p) = open(&cfg, &domain)?;
+                let ops = plan(&p.list(&zone)?, &wanted, &opts)?;
+                if json {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&ops.iter().map(op_json).collect::<Vec<_>>())?
+                    );
+                } else if ops.is_empty() {
+                    println!("{zone} already matches; nothing to change");
+                } else {
+                    print_plan(&zone, &ops);
+                }
+                return Ok(());
+            }
+            change(&cfg, &domain, json, yes, |existing| {
+                plan(existing, &wanted, &opts)
+            })
+        }
+        Cmd::Export { domain } => {
+            let (zone, p) = open(&cfg, &domain)?;
+            let records = p
+                .list(&zone)?
+                .into_iter()
+                .filter(|s| !s.is_system())
+                .collect();
+            print!("{}", toml::to_string_pretty(&ZoneFile { records })?);
+            Ok(())
+        }
+        Cmd::Find { pattern, group } => find(&cfg, &pattern, group.as_deref(), json),
+        Cmd::Lookup { name, rtype } => {
+            let (status, answers) = doh::lookup(&normalize_domain(&name), &rtype.to_uppercase())?;
+            if json {
+                let a: Vec<_> = answers.iter().map(|a| serde_json::json!({ "name": a.name, "type": a.rtype, "ttl": a.ttl, "data": a.data })).collect();
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(
+                        &serde_json::json!({ "status": status, "answers": a })
+                    )?
+                );
+            } else if answers.is_empty() {
+                println!(
+                    "no {} records for {name} ({})",
+                    rtype.to_uppercase(),
+                    if status == 3 {
+                        "NXDOMAIN"
+                    } else {
+                        "empty answer"
+                    }
+                );
+            } else {
+                let mut rows = vec![vec![
+                    "NAME".into(),
+                    "TYPE".into(),
+                    "TTL".into(),
+                    "DATA".into(),
+                ]];
+                rows.extend(answers.iter().map(|a| {
+                    vec![
+                        a.name.clone(),
+                        a.rtype.clone(),
+                        a.ttl.to_string(),
+                        a.data.clone(),
+                    ]
+                }));
+                table(&rows);
+            }
+            Ok(())
+        }
+    }
+}
+
+fn account(cfg: &mut Config, c: AccountCmd, json: bool) -> Result<()> {
+    match c {
+        AccountCmd::Add {
+            name,
+            provider,
+            options,
+            secrets: refs,
+        } => {
+            let spec = providers::spec(&provider)?;
+            let mut acct = cfg
+                .accounts
+                .get(&name)
+                .cloned()
+                .filter(|a| a.provider == provider)
+                .unwrap_or(Account {
+                    provider: provider.clone(),
+                    options: Default::default(),
+                    secrets: Default::default(),
+                });
+            acct.options.extend(options);
+            for o in spec.options {
+                if !acct.options.contains_key(*o) {
+                    bail!("{provider} needs --option {o}=...");
+                }
+            }
+            for (field, reference) in refs {
+                if !spec.secrets.contains(&field.as_str()) {
+                    bail!(
+                        "{provider} has no secret called {field}; it uses {}",
+                        spec.secrets.join(", ")
+                    );
+                }
+                if !secrets::is_reference(&reference) || reference == "keychain" {
+                    bail!(
+                        "--secret {field}= takes op://vault/item/field or env:VAR; leave it out to be prompted and use the keychain"
+                    );
+                }
+                acct.secrets.insert(field, reference);
+            }
+            println!("{}", color("2", spec.note));
+            for field in spec.secrets {
+                if acct.secrets.get(*field).is_some_and(|r| r != "keychain") {
+                    continue;
+                }
+                let value = rpassword::prompt_password(format!("{name} {field}: "))?;
+                if value.trim().is_empty() {
+                    bail!("{field} can't be empty");
+                }
+                secrets::store(&name, field, value.trim())?;
+                acct.secrets.insert(field.to_string(), "keychain".into());
+            }
+            cfg.accounts.insert(name.clone(), acct);
+            cfg.save()?;
+            println!(
+                "{} saved {name}; try `zonectl account test {name}`",
+                color("32", "✓")
+            );
+            Ok(())
+        }
+        AccountCmd::List => {
+            if json {
+                println!("{}", serde_json::to_string_pretty(&cfg.accounts)?);
+                return Ok(());
+            }
+            let mut rows = vec![vec![
+                "ACCOUNT".into(),
+                "PROVIDER".into(),
+                "SECRETS".into(),
+                "DOMAINS".into(),
+            ]];
+            for (n, a) in &cfg.accounts {
+                let s: Vec<String> = a
+                    .secrets
+                    .iter()
+                    .map(|(k, v)| {
+                        format!(
+                            "{k}={}",
+                            if v.starts_with("op://") {
+                                "1password"
+                            } else {
+                                v
+                            }
+                        )
+                    })
+                    .collect();
+                let count = cfg.domains.values().filter(|d| &d.account == n).count();
+                rows.push(vec![
+                    n.clone(),
+                    a.provider.clone(),
+                    s.join(" "),
+                    count.to_string(),
+                ]);
+            }
+            table(&rows);
+            Ok(())
+        }
+        AccountCmd::Test { name } => {
+            let zones = providers::build(&name, cfg.account(&name)?)?.zones()?;
+            println!(
+                "{} {name} works and can see {} domain{}",
+                color("32", "✓"),
+                zones.len(),
+                if zones.len() == 1 { "" } else { "s" }
+            );
+            Ok(())
+        }
+        AccountCmd::Remove { name } => {
+            let acct = cfg
+                .accounts
+                .remove(&name)
+                .with_context(|| format!("no account named {name}"))?;
+            let used: Vec<&String> = cfg
+                .domains
+                .iter()
+                .filter(|(_, d)| d.account == name)
+                .map(|(n, _)| n)
+                .collect();
+            if !used.is_empty() {
+                bail!(
+                    "{name} still has domains: {}; remove or re-point them first",
+                    used.into_iter().cloned().collect::<Vec<_>>().join(", ")
+                );
+            }
+            for (field, r) in &acct.secrets {
+                if r == "keychain" {
+                    secrets::forget(&name, field);
+                }
+            }
+            cfg.save()?;
+            println!("removed {name} and its keychain entries");
+            Ok(())
+        }
+        AccountCmd::Providers => {
+            let mut rows = vec![vec![
+                "PROVIDER".into(),
+                "SECRETS".into(),
+                "OPTIONS".into(),
+                "NOTE".into(),
+            ]];
+            rows.extend(providers::SPECS.iter().map(|s| {
+                vec![
+                    s.name.into(),
+                    s.secrets.join(","),
+                    s.options.join(","),
+                    s.note.into(),
+                ]
+            }));
+            table(&rows);
+            Ok(())
+        }
+    }
+}
+
+fn domain(cfg: &mut Config, c: DomainCmd, json: bool) -> Result<()> {
+    match c {
+        DomainCmd::Add {
+            domain,
+            account,
+            group,
+        } => {
+            cfg.account(&account)?;
+            let name = normalize_domain(&domain);
+            cfg.domains.insert(
+                name.clone(),
+                Domain {
+                    account,
+                    group: group.clone(),
+                },
+            );
+            cfg.save()?;
+            println!("tracking {name} in {group}");
+            Ok(())
+        }
+        DomainCmd::Import { account, group } => {
+            let zones = providers::build(&account, cfg.account(&account)?)?.zones()?;
+            let mut added = 0;
+            for z in zones {
+                if let std::collections::btree_map::Entry::Vacant(e) = cfg.domains.entry(z) {
+                    e.insert(Domain {
+                        account: account.clone(),
+                        group: group.clone(),
+                    });
+                    added += 1;
+                }
+            }
+            cfg.save()?;
+            println!(
+                "imported {added} new domain{} from {account} into {group}",
+                if added == 1 { "" } else { "s" }
+            );
+            Ok(())
+        }
+        DomainCmd::List { group } => {
+            let list = cfg.domains_in(group.as_deref());
+            if json {
+                println!("{}", serde_json::to_string_pretty(&list.iter().map(|(n, d)| serde_json::json!({ "domain": n, "account": d.account, "group": d.group })).collect::<Vec<_>>())?);
+                return Ok(());
+            }
+            let mut rows = vec![vec![
+                "DOMAIN".into(),
+                "GROUP".into(),
+                "ACCOUNT".into(),
+                "PROVIDER".into(),
+            ]];
+            for (n, d) in list {
+                let provider = cfg
+                    .accounts
+                    .get(&d.account)
+                    .map(|a| a.provider.clone())
+                    .unwrap_or_else(|| "?".into());
+                rows.push(vec![n, d.group, d.account, provider]);
+            }
+            table(&rows);
+            Ok(())
+        }
+        DomainCmd::Move { domains, group } => {
+            for d in &domains {
+                let name = cfg.domain(d)?.0;
+                cfg.domains.get_mut(&name).expect("tracked").group = group.clone();
+            }
+            cfg.save()?;
+            println!("moved {} to {group}", domains.join(", "));
+            Ok(())
+        }
+        DomainCmd::Remove { domain } => {
+            let name = cfg.domain(&domain)?.0;
+            cfg.domains.remove(&name);
+            cfg.save()?;
+            println!("stopped tracking {name} (its DNS is untouched)");
+            Ok(())
+        }
+    }
+}
+
+fn find(cfg: &Config, pattern: &str, group: Option<&str>, json: bool) -> Result<()> {
+    let needle = pattern.to_lowercase();
+    let domains = cfg.domains_in(group);
+    let results: Vec<(String, Result<Vec<RRset>>)> = std::thread::scope(|scope| {
+        let handles: Vec<_> = domains
+            .iter()
+            .map(|(name, _)| {
+                let name = name.clone();
+                scope.spawn(move || {
+                    let found = open(cfg, &name).and_then(|(zone, p)| p.list(&zone));
+                    (name, found)
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .map(|h| h.join().expect("lookup thread"))
+            .collect()
+    });
+    let mut hits = vec![];
+    let mut failed = vec![];
+    for (domain, res) in results {
+        match res {
+            Ok(sets) => {
+                for s in sets {
+                    for v in &s.values {
+                        if s.name.contains(&needle)
+                            || v.to_lowercase().contains(&needle)
+                            || s.rtype.eq_ignore_ascii_case(&needle)
+                        {
+                            hits.push((domain.clone(), s.name.clone(), s.rtype.clone(), v.clone()));
+                        }
+                    }
+                }
+            }
+            Err(e) => failed.push((domain, format!("{e:#}"))),
+        }
+    }
+    if json {
+        let h: Vec<_> = hits
+            .iter()
+            .map(
+                |(d, n, t, v)| serde_json::json!({ "domain": d, "name": n, "type": t, "value": v }),
+            )
+            .collect();
+        let f: Vec<_> = failed
+            .iter()
+            .map(|(d, e)| serde_json::json!({ "domain": d, "error": e }))
+            .collect();
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&serde_json::json!({ "matches": h, "errors": f }))?
+        );
+        return Ok(());
+    }
+    let mut rows = vec![vec![
+        "DOMAIN".into(),
+        "NAME".into(),
+        "TYPE".into(),
+        "VALUE".into(),
+    ]];
+    rows.extend(hits.into_iter().map(|(d, n, t, v)| vec![d, n, t, v]));
+    table(&rows);
+    for (d, e) in failed {
+        eprintln!("{} {d}: {e}", color("33", "skipped"));
+    }
+    Ok(())
+}

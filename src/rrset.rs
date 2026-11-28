@@ -1,0 +1,367 @@
+use anyhow::{Result, bail};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+use std::net::{Ipv4Addr, Ipv6Addr};
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RRset {
+    pub name: String,
+    #[serde(rename = "type")]
+    pub rtype: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ttl: Option<u32>,
+    pub values: Vec<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub readonly: bool,
+}
+
+fn is_false(b: &bool) -> bool {
+    !b
+}
+
+impl RRset {
+    pub fn new(name: &str, rtype: &str, ttl: Option<u32>, values: Vec<String>) -> Self {
+        RRset {
+            name: name.into(),
+            rtype: rtype.to_uppercase(),
+            ttl,
+            values,
+            readonly: false,
+        }
+    }
+
+    pub fn key(&self) -> (String, String) {
+        (self.name.clone(), self.rtype.clone())
+    }
+
+    fn canon(&self) -> BTreeSet<String> {
+        self.values
+            .iter()
+            .map(|v| canonical(&self.rtype, v))
+            .collect()
+    }
+
+    pub fn same_values(&self, other: &RRset) -> bool {
+        self.canon() == other.canon()
+    }
+
+    pub fn is_system(&self) -> bool {
+        self.readonly || self.rtype == "SOA" || (self.rtype == "NS" && self.name == "@")
+    }
+}
+
+pub fn relative(name: &str, zone: &str) -> String {
+    let n = name.trim().trim_end_matches('.').to_lowercase();
+    let z = zone.trim_end_matches('.').to_lowercase();
+    if n.is_empty() || n == "@" || n == z {
+        "@".into()
+    } else if let Some(stripped) = n.strip_suffix(&format!(".{z}")) {
+        stripped.into()
+    } else {
+        n
+    }
+}
+
+pub fn fqdn(name: &str, zone: &str) -> String {
+    match relative(name, zone).as_str() {
+        "@" => zone.to_string(),
+        n => format!("{n}.{zone}"),
+    }
+}
+
+pub fn host(v: &str) -> String {
+    let v = v.trim();
+    if v == "." {
+        ".".into()
+    } else {
+        v.trim_end_matches('.').to_lowercase()
+    }
+}
+
+pub fn canonical(rtype: &str, v: &str) -> String {
+    let parts: Vec<&str> = v.split_whitespace().collect();
+    match rtype {
+        "A" => v.trim().into(),
+        "AAAA" => v
+            .trim()
+            .parse::<Ipv6Addr>()
+            .map(|a| a.to_string())
+            .unwrap_or_else(|_| v.trim().to_lowercase()),
+        "CNAME" | "NS" | "PTR" | "ALIAS" => host(v),
+        "MX" if parts.len() == 2 => format!("{} {}", parts[0], host(parts[1])),
+        "SRV" if parts.len() == 4 => {
+            format!("{} {} {} {}", parts[0], parts[1], parts[2], host(parts[3]))
+        }
+        "CAA" if parts.len() >= 3 => format!(
+            "{} {} {}",
+            parts[0],
+            parts[1].to_lowercase(),
+            parts[2..].join(" ").trim_matches('"')
+        ),
+        _ => v.to_string(),
+    }
+}
+
+const TYPES: [&str; 14] = [
+    "A", "AAAA", "ALIAS", "CAA", "CNAME", "HTTPS", "MX", "NS", "PTR", "SRV", "SSHFP", "SVCB",
+    "TLSA", "TXT",
+];
+
+pub fn validate(set: &RRset) -> Result<()> {
+    let n = &set.name;
+    if !TYPES.contains(&set.rtype.as_str()) {
+        bail!(
+            "\"{}\" isn't a record type zonectl writes; use one of {}",
+            set.rtype,
+            TYPES.join(", ")
+        );
+    }
+    if n != "@" {
+        for (i, label) in n.split('.').enumerate() {
+            let ok = (label == "*" && i == 0)
+                || (!label.is_empty()
+                    && label.len() <= 63
+                    && label
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'));
+            if !ok {
+                bail!("\"{n}\" isn't a valid name (bad label \"{label}\")");
+            }
+        }
+    }
+    if set.values.is_empty() {
+        bail!("{} {} needs at least one value", n, set.rtype);
+    }
+    if set.rtype == "CNAME" && n == "@" {
+        bail!("a CNAME can't be at the zone apex; use ALIAS if the provider supports it");
+    }
+    if set.rtype == "CNAME" && set.values.len() > 1 {
+        bail!("{n} can only have one CNAME value");
+    }
+    for v in &set.values {
+        let parts: Vec<&str> = v.split_whitespace().collect();
+        let fine = match set.rtype.as_str() {
+            "A" => v.trim().parse::<Ipv4Addr>().is_ok(),
+            "AAAA" => v.trim().parse::<Ipv6Addr>().is_ok(),
+            "MX" => parts.len() == 2 && parts[0].parse::<u16>().is_ok(),
+            "SRV" => parts.len() == 4 && parts[..3].iter().all(|p| p.parse::<u16>().is_ok()),
+            "CAA" => parts.len() >= 3 && parts[0].parse::<u8>().is_ok(),
+            _ => !v.is_empty(),
+        };
+        if !fine {
+            bail!(
+                "\"{v}\" isn't a valid {} value{}",
+                set.rtype,
+                hint(&set.rtype)
+            );
+        }
+    }
+    Ok(())
+}
+
+fn hint(rtype: &str) -> &'static str {
+    match rtype {
+        "MX" => " (expected \"10 mail.example.com\")",
+        "SRV" => " (expected \"priority weight port target\")",
+        "CAA" => " (expected 0 issue \"letsencrypt.org\")",
+        _ => "",
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Op {
+    Create(RRset),
+    Update { before: RRset, after: RRset },
+    Delete(RRset),
+}
+
+impl Op {
+    pub fn set(&self) -> &RRset {
+        match self {
+            Op::Create(s) | Op::Delete(s) => s,
+            Op::Update { after, .. } => after,
+        }
+    }
+}
+
+pub struct PlanOptions {
+    pub prune: bool,
+    pub prune_all: bool,
+}
+
+pub fn plan(existing: &[RRset], desired: &[RRset], opts: &PlanOptions) -> Result<Vec<Op>> {
+    let have: BTreeMap<_, _> = existing.iter().map(|s| (s.key(), s)).collect();
+    let mut want: BTreeMap<(String, String), RRset> = BTreeMap::new();
+    for d in desired {
+        validate(d)?;
+        if want.insert(d.key(), d.clone()).is_some() {
+            bail!(
+                "{} {} is listed twice; put all its values in one entry",
+                d.name,
+                d.rtype
+            );
+        }
+    }
+
+    let mut ops = Vec::new();
+    for (key, w) in &want {
+        match have.get(key) {
+            None => ops.push(Op::Create(w.clone())),
+            Some(h) if h.is_system() => bail!(
+                "{} {} is managed by the provider and can't be changed here",
+                w.name,
+                w.rtype
+            ),
+            Some(h) => {
+                let ttl_changed = w.ttl.is_some() && w.ttl != h.ttl;
+                if !h.same_values(w) || ttl_changed {
+                    let after = RRset {
+                        ttl: w.ttl.or(h.ttl),
+                        ..w.clone()
+                    };
+                    ops.push(Op::Update {
+                        before: (*h).clone(),
+                        after,
+                    });
+                }
+            }
+        }
+    }
+
+    if opts.prune {
+        let types: BTreeSet<&str> = desired.iter().map(|d| d.rtype.as_str()).collect();
+        for h in existing {
+            if h.is_system() || want.contains_key(&h.key()) {
+                continue;
+            }
+            if opts.prune_all || types.contains(h.rtype.as_str()) {
+                ops.push(Op::Delete(h.clone()));
+            }
+        }
+    }
+
+    let mut final_state: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let deleted: BTreeSet<_> = ops
+        .iter()
+        .filter_map(|o| {
+            if let Op::Delete(s) = o {
+                Some(s.key())
+            } else {
+                None
+            }
+        })
+        .collect();
+    for s in existing
+        .iter()
+        .filter(|s| !deleted.contains(&s.key()))
+        .chain(want.values())
+    {
+        final_state
+            .entry(s.name.clone())
+            .or_default()
+            .insert(s.rtype.clone());
+    }
+    for (name, types) in final_state {
+        if types.contains("CNAME") && types.len() > 1 && want.keys().any(|(n, _)| *n == name) {
+            bail!(
+                "{name} would have a CNAME beside {} records; remove those first (or use --prune)",
+                types
+                    .into_iter()
+                    .filter(|t| t != "CNAME")
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            );
+        }
+    }
+    Ok(ops)
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+pub struct ZoneFile {
+    #[serde(default, rename = "record")]
+    pub records: Vec<RRset>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rr(name: &str, t: &str, ttl: Option<u32>, v: &[&str]) -> RRset {
+        RRset::new(name, t, ttl, v.iter().map(|s| s.to_string()).collect())
+    }
+
+    #[test]
+    fn plan_is_idempotent_and_prunes_only_listed_types() {
+        let existing = vec![
+            rr("@", "A", Some(300), &["1.1.1.1"]),
+            rr("old", "A", Some(300), &["9.9.9.9"]),
+            rr("@", "MX", Some(300), &["10 Mail.Example.com."]),
+            rr("@", "NS", Some(3600), &["ns1.host.net"]),
+        ];
+        let desired = vec![
+            rr("@", "A", None, &["1.1.1.1"]),
+            rr("@", "MX", None, &["10 mail.example.com"]),
+        ];
+        let opts = PlanOptions {
+            prune: true,
+            prune_all: false,
+        };
+        let ops = plan(&existing, &desired, &opts).unwrap();
+        assert_eq!(ops, vec![Op::Delete(existing[1].clone())]);
+
+        let only_a = vec![rr("@", "A", None, &["1.1.1.1"])];
+        assert_eq!(plan(&existing, &only_a, &opts).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn plan_catches_cname_collisions_and_bad_values() {
+        let existing = vec![rr("app", "A", Some(300), &["1.1.1.1"])];
+        let cname = vec![rr("app", "CNAME", None, &["edge.example.net"])];
+        assert!(
+            plan(
+                &existing,
+                &cname,
+                &PlanOptions {
+                    prune: false,
+                    prune_all: false
+                }
+            )
+            .is_err()
+        );
+        assert!(
+            plan(
+                &existing,
+                &cname,
+                &PlanOptions {
+                    prune: true,
+                    prune_all: true
+                }
+            )
+            .is_ok()
+        );
+        assert!(validate(&rr("@", "CNAME", None, &["x.net"])).is_err());
+        assert!(validate(&rr("x", "A", None, &["010.0.0.1"])).is_err());
+        assert!(validate(&rr("x", "MX", None, &["mail.example.com"])).is_err());
+    }
+
+    #[test]
+    fn equivalent_spellings_match() {
+        assert!(
+            rr("v6", "AAAA", None, &["2001:0DB8::0001"]).same_values(&rr(
+                "v6",
+                "AAAA",
+                None,
+                &["2001:db8::1"]
+            ))
+        );
+        assert!(
+            rr("@", "CAA", None, &["0 ISSUE \"le.org\""]).same_values(&rr(
+                "@",
+                "CAA",
+                None,
+                &["0 issue le.org"]
+            ))
+        );
+        assert_eq!(relative("WWW.Example.com.", "example.com"), "www");
+    }
+}

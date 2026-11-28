@@ -1,0 +1,113 @@
+# zonectl
+
+One CLI for the DNS of every domain you look after, wherever it's registered. Your own domains and client domains you can't move sit side by side, grouped so you can tell them apart.
+
+```sh
+zonectl account add cf --provider cloudflare          # prompts for the token, saves it to the OS keychain
+zonectl domain import cf --group personal
+zonectl domain add acme.co.uk --account acme-nc --group client:acme
+
+zonectl records acme.co.uk
+zonectl set acme.co.uk A @ 203.0.113.10 --ttl 300
+zonectl add acme.co.uk TXT @ "google-site-verification=abc"
+zonectl rm acme.co.uk CNAME old
+zonectl find 76.76.21.21 --group client                # which client domains still point at the old host?
+zonectl lookup www.acme.co.uk CNAME                    # what public DNS sees right now
+```
+
+Every write shows a plan first and asks before applying. Pass `--yes` in scripts. Add `--json` to any command for machine-readable output.
+
+## Providers
+
+| Provider | Needs | Notes |
+| --- | --- | --- |
+| `bunny` | `api_key` | Pull zone, script and redirect records show as managed |
+| `cloudflare` | `token` | Token with Zone:DNS:Edit. Updates keep the proxied flag |
+| `porkbun` | `api_key`, `secret_key` | Turn on API access per domain. Minimum TTL 600 |
+| `namecheap` | `api_key`, options `username`, `client_ip` | Allowlist your IP in the dashboard. Writes replace the whole host list, keeping records you didn't touch |
+| `godaddy` | `api_key`, `api_secret` | GoDaddy only gives API access to larger accounts. A, AAAA, CNAME, MX, TXT, NS |
+| `route53` | `access_key_id`, `secret_access_key` | Public zones. Alias and routing-policy records show as managed. `AWS_SESSION_TOKEN` is used if set |
+| `ionos` | `api_key` | Written as `prefix.secret` |
+| `manual` | nothing | For registrars with no DNS API (123-reg, Fasthosts). Reads common records from public DNS. Writes print the change for you to make in the dashboard |
+
+Run `zonectl account providers` for the same list.
+
+## Groups
+
+Every domain has a group, `personal` by default. Use `client:<name>` for client work. `--group client` matches every `client:*` group, so `zonectl domain list --group client` and `zonectl find <x> --group client` cover all of them.
+
+```sh
+zonectl groups
+zonectl domain move acme.co.uk acme.com --group client:acme
+```
+
+## Secrets
+
+Keys never go in the config file. Each one is a reference:
+
+- `keychain`, the default. `account add` prompts with hidden input and saves to macOS Keychain, Windows Credential Manager or the Linux Secret Service, under the service `zonectl`.
+- `op://vault/item/field`, read through the 1Password CLI (`op`) each time it's needed.
+- `env:NAME`, read from an environment variable.
+
+```sh
+zonectl account add acme-nc --provider namecheap \
+  --option username=acme --option client_ip=203.0.113.9 \
+  --secret api_key=op://Clients/Acme Namecheap/credential
+```
+
+`ZONECTL_<ACCOUNT>_<FIELD>`, for example `ZONECTL_CF_TOKEN`, overrides any reference. That's handy in CI. A plain-text key in the config is refused.
+
+`account remove` deletes the account's keychain entries too.
+
+## Config
+
+The config lives at `~/.config/zonectl/config.toml` (or the platform equivalent). Set `--config` or `ZONECTL_CONFIG` to use another file.
+
+```toml
+[accounts.cf]
+provider = "cloudflare"
+secrets = { token = "keychain" }
+
+[accounts.acme-nc]
+provider = "namecheap"
+options = { username = "acme", client_ip = "203.0.113.9" }
+secrets = { api_key = "op://Clients/Acme Namecheap/credential" }
+
+[domains."jamie.dev"]
+account = "cf"
+
+[domains."acme.co.uk"]
+account = "acme-nc"
+group = "client:acme"
+```
+
+## Zone files
+
+`export` prints a domain in the format `apply` reads, so you can keep client zones in git:
+
+```sh
+zonectl export acme.co.uk > acme.co.uk.toml
+zonectl apply acme.co.uk -f acme.co.uk.toml --dry-run
+zonectl apply acme.co.uk -f acme.co.uk.toml --prune
+```
+
+```toml
+[[record]]
+name = "@"
+type = "MX"
+ttl = 3600
+values = ["10 mx1.mail.net.", "20 mx2.mail.net."]
+```
+
+Values use zone-file presentation: `10 host` for MX, `priority weight port target` for SRV, `0 issue "letsencrypt.org"` for CAA, and raw text for TXT. Long TXT values are split for you where the provider needs it.
+
+`apply` changes only the name+type pairs the file lists. `--prune` also deletes records of those types that the file leaves out. `--prune-all` deletes everything the file leaves out. SOA, apex NS and provider-managed records are never touched.
+
+## Building
+
+```sh
+cargo build --release
+cargo test
+```
+
+The tests drive the binary against local fake servers for Cloudflare, Namecheap, Route 53 and the manual provider. Every provider's base URL can be overridden with `ZONECTL_<PROVIDER>_URL`, and DNS-over-HTTPS with `ZONECTL_DOH_URL`.

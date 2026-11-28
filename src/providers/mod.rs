@@ -1,0 +1,275 @@
+mod bunny;
+mod cloudflare;
+mod godaddy;
+mod ionos;
+mod manual;
+mod namecheap;
+mod porkbun;
+pub mod route53;
+
+use crate::config::Account;
+use crate::rrset::{Op, RRset, canonical};
+use crate::secrets;
+use anyhow::{Result, bail};
+use std::collections::BTreeMap;
+
+pub trait Provider: Send + Sync {
+    fn zones(&self) -> Result<Vec<String>>;
+    fn list(&self, zone: &str) -> Result<Vec<RRset>>;
+    fn apply(&self, zone: &str, ops: &[Op]) -> Result<()>;
+    fn writable(&self) -> bool {
+        true
+    }
+}
+
+pub struct Spec {
+    pub name: &'static str,
+    pub secrets: &'static [&'static str],
+    pub options: &'static [&'static str],
+    pub note: &'static str,
+}
+
+pub const SPECS: &[Spec] = &[
+    Spec {
+        name: "bunny",
+        secrets: &["api_key"],
+        options: &[],
+        note: "Account API key from dash.bunny.net > Account > API",
+    },
+    Spec {
+        name: "cloudflare",
+        secrets: &["token"],
+        options: &[],
+        note: "API token with Zone:DNS:Edit (and Zone:Read)",
+    },
+    Spec {
+        name: "porkbun",
+        secrets: &["api_key", "secret_key"],
+        options: &[],
+        note: "Enable API access per domain in the Porkbun dashboard",
+    },
+    Spec {
+        name: "namecheap",
+        secrets: &["api_key"],
+        options: &["username", "client_ip"],
+        note: "Enable the API and allowlist client_ip (your public IP) under Profile > Tools",
+    },
+    Spec {
+        name: "godaddy",
+        secrets: &["api_key", "api_secret"],
+        options: &[],
+        note: "Production key from developer.godaddy.com; GoDaddy limits API access to larger accounts",
+    },
+    Spec {
+        name: "route53",
+        secrets: &["access_key_id", "secret_access_key"],
+        options: &[],
+        note: "IAM user with route53:List*, route53:Get*, route53:ChangeResourceRecordSets",
+    },
+    Spec {
+        name: "ionos",
+        secrets: &["api_key"],
+        options: &[],
+        note: "Key from developer.hosting.ionos.com, written as prefix.secret",
+    },
+    Spec {
+        name: "manual",
+        secrets: &[],
+        options: &[],
+        note: "Read-only, for registrars without a DNS API (123-reg, Fasthosts). Records come from public DNS",
+    },
+];
+
+pub fn spec(provider: &str) -> Result<&'static Spec> {
+    match SPECS.iter().find(|s| s.name == provider) {
+        Some(s) => Ok(s),
+        None => bail!(
+            "unknown provider \"{provider}\"; expected one of {}",
+            SPECS.iter().map(|s| s.name).collect::<Vec<_>>().join(", ")
+        ),
+    }
+}
+
+pub fn build(account_name: &str, account: &Account) -> Result<Box<dyn Provider>> {
+    let spec = spec(&account.provider)?;
+    let mut s = BTreeMap::new();
+    for field in spec.secrets {
+        let reference = account
+            .secrets
+            .get(*field)
+            .map(String::as_str)
+            .unwrap_or("keychain");
+        s.insert(*field, secrets::resolve(account_name, field, reference)?);
+    }
+    let opt = |k: &str| -> Result<String> {
+        match account.options.get(k) {
+            Some(v) => Ok(v.clone()),
+            None => bail!(
+                "{account_name} needs option {k}; set it with `zonectl account add {account_name} --provider {} --option {k}=...`",
+                spec.name
+            ),
+        }
+    };
+    let take = |k: &str| s[k].clone();
+    Ok(match spec.name {
+        "bunny" => Box::new(PerRecord(bunny::Bunny::new(take("api_key")))),
+        "cloudflare" => Box::new(PerRecord(cloudflare::Cloudflare::new(take("token")))),
+        "porkbun" => Box::new(PerRecord(porkbun::Porkbun::new(
+            take("api_key"),
+            take("secret_key"),
+        ))),
+        "ionos" => Box::new(PerRecord(ionos::Ionos::new(take("api_key")))),
+        "namecheap" => Box::new(namecheap::Namecheap::new(
+            opt("username")?,
+            take("api_key"),
+            opt("client_ip")?,
+        )),
+        "godaddy" => Box::new(godaddy::GoDaddy::new(take("api_key"), take("api_secret"))),
+        "route53" => Box::new(route53::Route53::new(
+            take("access_key_id"),
+            take("secret_access_key"),
+            std::env::var("AWS_SESSION_TOKEN").ok(),
+        )),
+        "manual" => Box::new(manual::Manual),
+        _ => unreachable!(),
+    })
+}
+
+pub struct Rec {
+    pub id: String,
+    pub name: String,
+    pub rtype: String,
+    pub ttl: u32,
+    pub value: String,
+    pub readonly: bool,
+}
+
+pub trait RecordApi: Send + Sync {
+    fn zones(&self) -> Result<Vec<String>>;
+    fn records(&self, zone: &str) -> Result<Vec<Rec>>;
+    fn create(&self, zone: &str, name: &str, rtype: &str, ttl: u32, value: &str) -> Result<()>;
+    fn update(&self, zone: &str, rec: &Rec, ttl: u32, value: &str) -> Result<()>;
+    fn delete(&self, zone: &str, rec: &Rec) -> Result<()>;
+    fn default_ttl(&self) -> u32;
+}
+
+pub struct PerRecord<T>(pub T);
+
+pub fn group(recs: Vec<Rec>) -> Vec<RRset> {
+    let mut sets: BTreeMap<(String, String), RRset> = BTreeMap::new();
+    for r in recs {
+        let s = sets
+            .entry((r.name.clone(), r.rtype.clone()))
+            .or_insert_with(|| RRset::new(&r.name, &r.rtype, Some(r.ttl), vec![]));
+        s.values.push(r.value);
+        s.readonly |= r.readonly;
+    }
+    sets.into_values()
+        .map(|mut s| {
+            s.values.sort();
+            s
+        })
+        .collect()
+}
+
+pub fn ordered(ops: &[Op]) -> Vec<&Op> {
+    let rank = |o: &Op| match o {
+        Op::Delete(_) => 0,
+        Op::Update { .. } => 1,
+        Op::Create(_) => 2,
+    };
+    let mut v: Vec<&Op> = ops.iter().collect();
+    v.sort_by_key(|o| rank(o));
+    v
+}
+
+impl<T: RecordApi> Provider for PerRecord<T> {
+    fn zones(&self) -> Result<Vec<String>> {
+        self.0.zones()
+    }
+
+    fn list(&self, zone: &str) -> Result<Vec<RRset>> {
+        Ok(group(self.0.records(zone)?))
+    }
+
+    fn apply(&self, zone: &str, ops: &[Op]) -> Result<()> {
+        let api = &self.0;
+        let recs = api.records(zone)?;
+        let of = |s: &RRset| {
+            recs.iter()
+                .filter(|r| r.name == s.name && r.rtype == s.rtype)
+                .collect::<Vec<_>>()
+        };
+        for op in ordered(ops) {
+            match op {
+                Op::Delete(s) => {
+                    for r in of(s) {
+                        api.delete(zone, r)?;
+                    }
+                }
+                Op::Create(s) => {
+                    for v in &s.values {
+                        api.create(
+                            zone,
+                            &s.name,
+                            &s.rtype,
+                            s.ttl.unwrap_or(api.default_ttl()),
+                            v,
+                        )?;
+                    }
+                }
+                Op::Update { after, .. } => {
+                    let ttl = after.ttl.unwrap_or(api.default_ttl());
+                    let wanted: Vec<String> = after
+                        .values
+                        .iter()
+                        .map(|v| canonical(&after.rtype, v))
+                        .collect();
+                    let current = of(after);
+                    let mut missing: Vec<&String> = after
+                        .values
+                        .iter()
+                        .filter(|v| {
+                            !current.iter().any(|r| {
+                                canonical(&r.rtype, &r.value) == canonical(&after.rtype, v)
+                            })
+                        })
+                        .collect();
+                    for r in current {
+                        if wanted.contains(&canonical(&r.rtype, &r.value)) {
+                            if r.ttl != ttl {
+                                api.update(zone, r, ttl, &r.value)?;
+                            }
+                        } else if let Some(v) = missing.pop() {
+                            api.update(zone, r, ttl, v)?;
+                        } else {
+                            api.delete(zone, r)?;
+                        }
+                    }
+                    for v in missing {
+                        api.create(zone, &after.name, &after.rtype, ttl, v)?;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+pub fn split_value(rtype: &str, value: &str) -> (Option<u16>, String) {
+    let parts: Vec<&str> = value.split_whitespace().collect();
+    match rtype {
+        "MX" if parts.len() == 2 => (parts[0].parse().ok(), parts[1].to_string()),
+        "SRV" if parts.len() == 4 => (parts[0].parse().ok(), parts[1..].join(" ")),
+        _ => (None, value.to_string()),
+    }
+}
+
+pub fn unquote(v: &str) -> String {
+    let t = v.trim();
+    if t.starts_with('"') && t.ends_with('"') && t.len() >= 2 {
+        t.split('"').skip(1).step_by(2).collect::<Vec<_>>().concat()
+    } else {
+        t.to_string()
+    }
+}
