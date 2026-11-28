@@ -17,6 +17,15 @@ zonectl lookup www.acme.co.uk CNAME                    # what public DNS sees ri
 
 Every write shows a plan first and asks before applying. Pass `--yes` in scripts. Add `--json` to any command for machine-readable output.
 
+## Install
+
+```sh
+brew install notrab/tap/zonectl     # macOS and Linux
+cargo install zonectl               # anywhere with Rust
+```
+
+Prebuilt binaries for macOS, Linux and Windows are on the [releases page](https://github.com/notrab/zonectl/releases).
+
 ## Providers
 
 | Provider | Needs | Notes |
@@ -140,3 +149,10 @@ cargo test
 ```
 
 The tests drive the binary against local fake servers for Cloudflare, Namecheap, Route 53 and the manual provider. Every provider's base URL can be overridden with `ZONECTL_<PROVIDER>_URL`, and DNS-over-HTTPS with `ZONECTL_DOH_URL`.
+
+## Releasing
+
+1. Bump `version` in `Cargo.toml`, commit, then `git tag v0.2.0 && git push --tags`.
+2. The release workflow builds binaries for macOS, Linux and Windows and publishes them with `SHA256SUMS`.
+3. `cargo publish`
+4. `packaging/brew-formula.sh 0.2.0 > ../homebrew-tap/Formula/zonectl.rb`, then commit and push the tap.

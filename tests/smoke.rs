@@ -580,6 +580,7 @@ fn registrars_without_an_api_map_to_manual() {
 }
 
 #[test]
+#[cfg(unix)]
 fn find_reads_each_accounts_key_once_and_json_stays_clean() {
     let (url, _) = serve(|_, path, _| {
         let ok = |result: Value| {
@@ -617,7 +618,6 @@ fn find_reads_each_accounts_key_once_and_json_stays_clean() {
         ),
     )
     .unwrap();
-    #[cfg(unix)]
     std::fs::set_permissions(&op, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
     let env = [

@@ -2,6 +2,12 @@
 name = "zonectl"
 version = "0.1.0"
 edition = "2024"
+description = "One CLI for DNS across every registrar your domains and your clients' domains are at"
+license = "MIT"
+repository = "https://github.com/notrab/zonectl"
+readme = "README.md"
+keywords = ["dns", "cli", "cloudflare", "route53", "namecheap"]
+categories = ["command-line-utilities", "network-programming"]
 
 [dependencies]
 anyhow = "1"
@@ -21,3 +27,8 @@ toml = "0.8"
 
 [dev-dependencies]
 tiny_http = "0.12"
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
