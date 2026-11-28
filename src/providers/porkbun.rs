@@ -113,4 +113,8 @@ impl RecordApi for Porkbun {
     fn default_ttl(&self) -> u32 {
         600
     }
+
+    fn min_ttl(&self) -> u32 {
+        600
+    }
 }

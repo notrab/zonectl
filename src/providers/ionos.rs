@@ -7,6 +7,7 @@ use reqwest::blocking::{Client, RequestBuilder};
 use serde_json::json;
 
 pub struct Ionos {
+    ids: super::Ids,
     key: String,
     url: String,
     http: Client,
@@ -18,6 +19,7 @@ impl Ionos {
             key,
             url: base("ionos", "https://api.hosting.ionos.com/dns/v1"),
             http: client(),
+            ids: Default::default(),
         }
     }
 
@@ -28,6 +30,10 @@ impl Ionos {
     }
 
     fn zone_id(&self, zone: &str) -> Result<String> {
+        self.ids.get(zone, || self.find_zone(zone))
+    }
+
+    fn find_zone(&self, zone: &str) -> Result<String> {
         let res = json("ionos", self.req(Method::GET, "/zones"))?;
         match res
             .as_array()

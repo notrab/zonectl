@@ -280,7 +280,7 @@ fn namecheap_set_hosts_keeps_untouched_records() {
 
 #[test]
 fn route53_lists_and_upserts_rrsets() {
-    let (url, log) = serve(|method, path, _| {
+    let (url, log_handle) = serve(|method, path, _| {
         if path.starts_with("/2013-04-01/hostedzone/Z1/rrset") && method == "GET" {
             r#"<ListResourceRecordSetsResponse><ResourceRecordSets>
 <ResourceRecordSet><Name>example.com.</Name><Type>NS</Type><TTL>172800</TTL><ResourceRecords><ResourceRecord><Value>ns-1.awsdns-00.com.</Value></ResourceRecord></ResourceRecords></ResourceRecordSet>
@@ -328,13 +328,24 @@ fn route53_lists_and_upserts_rrsets() {
         ],
     );
     assert!(ok, "{out}");
-    let log = log.lock().unwrap();
+    let log = log_handle.lock().unwrap();
     let (_, _, body) = log.iter().find(|(m, _, _)| m == "POST").unwrap();
     assert!(
         body.contains("<Action>UPSERT</Action>")
             && body.contains("<Value>\"v=spf1 -all\"</Value>")
             && body.contains("\"google-site-verification=abc\""),
         "{body}"
+    );
+    drop(log);
+
+    let (ok, out) = zonectl(&dir.0, &env, &["rm", "example.com", "TXT", "@", "--yes"]);
+    assert!(ok, "{out}");
+    let log = log_handle.lock().unwrap();
+    let (_, _, body) = log.iter().filter(|(m, _, _)| m == "POST").nth(1).unwrap();
+    assert!(
+        body.contains("<Action>DELETE</Action>")
+            && body.contains("<Value>\"v=spf1 \" \"-all\"</Value>"),
+        "DELETE must send the stored values verbatim: {body}"
     );
 }
 

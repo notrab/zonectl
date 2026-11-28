@@ -37,6 +37,15 @@ pub fn encode(s: &str) -> String {
         .collect()
 }
 
+pub fn canonical_query(query: &[(String, String)]) -> String {
+    let mut q: Vec<_> = query.iter().map(|(k, v)| (encode(k), encode(v))).collect();
+    q.sort();
+    q.iter()
+        .map(|(k, v)| format!("{k}={v}"))
+        .collect::<Vec<_>>()
+        .join("&")
+}
+
 pub struct Signed {
     pub authorization: String,
     pub headers: Vec<(String, String)>,
@@ -57,13 +66,7 @@ pub fn sign(
     service: &str,
 ) -> Signed {
     let date = &amz_date[..8];
-    let mut q: Vec<_> = query.iter().map(|(k, v)| (encode(k), encode(v))).collect();
-    q.sort();
-    let canonical_query = q
-        .iter()
-        .map(|(k, v)| format!("{k}={v}"))
-        .collect::<Vec<_>>()
-        .join("&");
+    let canonical_query = canonical_query(query);
     let mut headers = vec![
         ("host".to_string(), host.to_string()),
         ("x-amz-date".to_string(), amz_date.to_string()),
@@ -253,10 +256,15 @@ impl Route53 {
             "us-east-1",
             "route53",
         );
+        let q = canonical_query(query);
+        let url = if q.is_empty() {
+            format!("{}{path}", self.url)
+        } else {
+            format!("{}{path}?{q}", self.url)
+        };
         let mut req = self
             .http
-            .request(method, format!("{}{path}", self.url))
-            .query(query)
+            .request(method, url)
             .header("Authorization", s.authorization);
         for (k, v) in s.headers {
             req = req.header(k, v);
@@ -305,27 +313,57 @@ impl Route53 {
         }
     }
 
-    fn change(op: &str, zone: &str, s: &RRset) -> String {
-        let values: String = s
-            .values
+    fn raw_sets(&self, id: &str) -> Result<Vec<Set>> {
+        let mut out = vec![];
+        let mut next: Vec<(String, String)> = vec![];
+        loop {
+            let path = format!("/2013-04-01/hostedzone/{id}/rrset");
+            let res: SetsResponse =
+                quick_xml::de::from_str(&self.call(Method::GET, &path, &next, None)?)?;
+            out.extend(res.resource_record_sets.items);
+            if !res.is_truncated {
+                return Ok(out);
+            }
+            next = vec![
+                ("name".into(), res.next_record_name.unwrap_or_default()),
+                ("type".into(), res.next_record_type.unwrap_or_default()),
+            ];
+        }
+    }
+
+    fn change(op: &str, name: &str, rtype: &str, ttl: u32, values: &[String]) -> String {
+        let values: String = values
             .iter()
             .map(|v| {
-                let v = if s.rtype == "TXT" {
-                    txt_encode(v)
-                } else {
-                    v.clone()
-                };
                 format!(
                     "<ResourceRecord><Value>{}</Value></ResourceRecord>",
-                    xml_escape(&v)
+                    xml_escape(v)
                 )
             })
             .collect();
         format!(
-            "<Change><Action>{op}</Action><ResourceRecordSet><Name>{}.</Name><Type>{}</Type><TTL>{}</TTL><ResourceRecords>{values}</ResourceRecords></ResourceRecordSet></Change>",
-            fqdn(&s.name, zone),
-            s.rtype,
-            s.ttl.unwrap_or(300)
+            "<Change><Action>{op}</Action><ResourceRecordSet><Name>{name}.</Name><Type>{rtype}</Type><TTL>{ttl}</TTL><ResourceRecords>{values}</ResourceRecords></ResourceRecordSet></Change>"
+        )
+    }
+
+    fn encoded(zone: &str, op: &str, s: &RRset) -> String {
+        let values: Vec<String> = s
+            .values
+            .iter()
+            .map(|v| {
+                if s.rtype == "TXT" {
+                    txt_encode(v)
+                } else {
+                    v.clone()
+                }
+            })
+            .collect();
+        Self::change(
+            op,
+            &fqdn(&s.name, zone),
+            &s.rtype,
+            s.ttl.unwrap_or(300),
+            &values,
         )
     }
 }
@@ -341,75 +379,75 @@ impl Provider for Route53 {
 
     fn list(&self, zone: &str) -> Result<Vec<RRset>> {
         let id = self.zone_id(zone)?;
-        let mut out = vec![];
-        let mut next: Vec<(String, String)> = vec![];
-        loop {
-            let res: SetsResponse = quick_xml::de::from_str(&self.call(
-                Method::GET,
-                &format!("/2013-04-01/hostedzone/{id}/rrset"),
-                &next,
-                None,
-            )?)?;
-            for s in res.resource_record_sets.items {
+        Ok(self
+            .raw_sets(&id)?
+            .into_iter()
+            .map(|s| {
                 let name = relative(&s.name.replace("\\052", "*"), zone);
-                let mut set = if let Some(a) = s.alias_target {
-                    let mut r = RRset::new(
-                        &name,
-                        &s.rtype,
-                        None,
-                        vec![format!("alias:{}", host(&a.dns_name))],
-                    );
-                    r.readonly = true;
-                    r
-                } else {
-                    let values = s
-                        .resource_records
-                        .map(|v| v.items)
-                        .unwrap_or_default()
-                        .into_iter()
-                        .map(|v| {
-                            if s.rtype == "TXT" {
-                                txt_decode(&v.value)
-                            } else {
-                                v.value
-                            }
-                        })
-                        .collect();
-                    RRset::new(&name, &s.rtype, s.ttl, values)
+                let mut set = match s.alias_target {
+                    Some(a) => {
+                        let alias = format!("alias:{}", host(&a.dns_name));
+                        RRset::new(&name, &s.rtype, None, vec![alias])
+                    }
+                    None => {
+                        let values = s
+                            .resource_records
+                            .map(|v| v.items)
+                            .unwrap_or_default()
+                            .into_iter()
+                            .map(|v| match s.rtype.as_str() {
+                                "TXT" => txt_decode(&v.value),
+                                _ => v.value,
+                            })
+                            .collect();
+                        RRset::new(&name, &s.rtype, s.ttl, values)
+                    }
                 };
-                set.readonly |= s.set_identifier.is_some();
-                out.push(set);
-            }
-            if !res.is_truncated {
-                return Ok(out);
-            }
-            next = vec![
-                ("name".into(), res.next_record_name.unwrap_or_default()),
-                ("type".into(), res.next_record_type.unwrap_or_default()),
-            ];
-        }
+                set.readonly = set.values.iter().any(|v| v.starts_with("alias:"))
+                    || s.set_identifier.is_some();
+                set
+            })
+            .collect())
     }
 
     fn apply(&self, zone: &str, ops: &[Op]) -> Result<()> {
         let id = self.zone_id(zone)?;
-        let changes: String = ops
-            .iter()
-            .map(|o| match o {
-                Op::Delete(s) => Self::change("DELETE", zone, s),
-                Op::Create(s) => Self::change("CREATE", zone, s),
-                Op::Update { after, .. } => Self::change("UPSERT", zone, after),
-            })
-            .collect();
+        let raw = if ops.iter().any(|o| matches!(o, Op::Delete(_))) {
+            self.raw_sets(&id)?
+        } else {
+            vec![]
+        };
+        let mut changes = String::new();
+        for op in ops {
+            changes += &match op {
+                Op::Create(s) => Self::encoded(zone, "CREATE", s),
+                Op::Update { after, .. } => Self::encoded(zone, "UPSERT", after),
+                Op::Delete(s) => {
+                    let name = fqdn(&s.name, zone);
+                    let Some(r) = raw.iter().find(|r| {
+                        r.rtype == s.rtype
+                            && r.name.trim_end_matches('.').replace("\\052", "*") == name
+                    }) else {
+                        bail!(
+                            "{} {} disappeared before it could be deleted",
+                            s.name,
+                            s.rtype
+                        );
+                    };
+                    let values: Vec<String> = r
+                        .resource_records
+                        .iter()
+                        .flat_map(|v| v.items.iter().map(|x| x.value.clone()))
+                        .collect();
+                    Self::change("DELETE", &name, &r.rtype, r.ttl.unwrap_or(300), &values)
+                }
+            };
+        }
         let body = format!(
             "<?xml version=\"1.0\" encoding=\"UTF-8\"?><ChangeResourceRecordSetsRequest xmlns=\"https://route53.amazonaws.com/doc/2013-04-01/\"><ChangeBatch><Changes>{changes}</Changes></ChangeBatch></ChangeResourceRecordSetsRequest>"
         );
-        self.call(
-            Method::POST,
-            &format!("/2013-04-01/hostedzone/{id}/rrset"),
-            &[],
-            Some(body),
-        )
-        .map(|_| ())
+        let path = format!("/2013-04-01/hostedzone/{id}/rrset");
+        self.call(Method::POST, &path, &[], Some(body)).map(|_| ())
     }
 }
 

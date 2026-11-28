@@ -99,7 +99,7 @@ ttl = 3600
 values = ["10 mx1.mail.net.", "20 mx2.mail.net."]
 ```
 
-Values use zone-file presentation: `10 host` for MX, `priority weight port target` for SRV, `0 issue "letsencrypt.org"` for CAA, and raw text for TXT. Long TXT values are split for you where the provider needs it.
+Values use zone-file presentation: `10 host` for MX, `priority weight port target` for SRV, `0 issue "letsencrypt.org"` for CAA, and raw text for TXT. Long TXT values are split for you where the provider needs it. TTLs below a provider's minimum (600 on Porkbun and GoDaddy) are raised to it in the plan.
 
 `apply` changes only the name+type pairs the file lists. `--prune` also deletes records of those types that the file leaves out. `--prune-all` deletes everything the file leaves out. SOA, apex NS and provider-managed records are never touched.
 

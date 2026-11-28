@@ -32,6 +32,10 @@ impl GoDaddy {
 const WRITABLE: [&str; 6] = ["A", "AAAA", "CNAME", "MX", "TXT", "NS"];
 
 impl Provider for GoDaddy {
+    fn min_ttl(&self) -> u32 {
+        600
+    }
+
     fn zones(&self) -> Result<Vec<String>> {
         let res = json(
             "godaddy",

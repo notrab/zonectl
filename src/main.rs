@@ -312,11 +312,12 @@ fn change(
     domain: &str,
     json: bool,
     yes: bool,
+    dry_run: bool,
     edit: impl FnOnce(&[RRset]) -> Result<Vec<Op>>,
 ) -> Result<()> {
     let (zone, p) = open(cfg, domain)?;
     let existing = p.list(&zone)?;
-    let ops = edit(&existing)?;
+    let ops = clamp(edit(&existing)?, p.min_ttl());
     if ops.is_empty() {
         println!("{zone} already matches; nothing to change");
         return Ok(());
@@ -328,6 +329,9 @@ fn change(
         );
     } else {
         print_plan(&zone, &ops);
+    }
+    if dry_run {
+        return Ok(());
     }
     if !p.writable() {
         return p.apply(&zone, &ops);
@@ -343,6 +347,24 @@ fn change(
     p.apply(&zone, &ops)?;
     println!("{} {zone} updated", color("32", "✓"));
     Ok(())
+}
+
+fn clamp(ops: Vec<Op>, min: u32) -> Vec<Op> {
+    let raise = |mut s: RRset| {
+        s.ttl = s.ttl.map(|t| t.max(min));
+        s
+    };
+    ops.into_iter()
+        .filter_map(|op| match op {
+            Op::Create(s) => Some(Op::Create(raise(s))),
+            Op::Update { before, after } => {
+                let after = raise(after);
+                let same = before.same_values(&after) && before.ttl == after.ttl;
+                (!same).then_some(Op::Update { before, after })
+            }
+            d => Some(d),
+        })
+        .collect()
 }
 
 fn op_json(op: &Op) -> serde_json::Value {
@@ -420,7 +442,7 @@ fn run(cli: Cli) -> Result<()> {
             name,
             values,
             w,
-        } => change(&cfg, &domain, json, w.yes, |existing| {
+        } => change(&cfg, &domain, json, w.yes, false, |existing| {
             let zone = cfg.domain(&domain)?.0;
             plan(
                 existing,
@@ -437,7 +459,7 @@ fn run(cli: Cli) -> Result<()> {
             name,
             value,
             w,
-        } => change(&cfg, &domain, json, w.yes, |existing| {
+        } => change(&cfg, &domain, json, w.yes, false, |existing| {
             let zone = cfg.domain(&domain)?.0;
             let mut d = desired(&zone, &rtype, &name, w.ttl, vec![]);
             let mut values = existing
@@ -462,7 +484,7 @@ fn run(cli: Cli) -> Result<()> {
             name,
             value,
             yes,
-        } => change(&cfg, &domain, json, yes, |existing| {
+        } => change(&cfg, &domain, json, yes, false, |existing| {
             let zone = cfg.domain(&domain)?.0;
             let key = desired(&zone, &rtype, &name, None, vec![]).key();
             let Some(current) = existing.iter().find(|s| s.key() == key) else {
@@ -529,22 +551,7 @@ fn run(cli: Cli) -> Result<()> {
                 prune: prune || prune_all,
                 prune_all,
             };
-            if dry_run {
-                let (_, p) = open(&cfg, &domain)?;
-                let ops = plan(&p.list(&zone)?, &wanted, &opts)?;
-                if json {
-                    println!(
-                        "{}",
-                        serde_json::to_string_pretty(&ops.iter().map(op_json).collect::<Vec<_>>())?
-                    );
-                } else if ops.is_empty() {
-                    println!("{zone} already matches; nothing to change");
-                } else {
-                    print_plan(&zone, &ops);
-                }
-                return Ok(());
-            }
-            change(&cfg, &domain, json, yes, |existing| {
+            change(&cfg, &domain, json, yes, dry_run, |existing| {
                 plan(existing, &wanted, &opts)
             })
         }

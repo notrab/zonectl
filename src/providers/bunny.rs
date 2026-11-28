@@ -11,6 +11,7 @@ const TYPES: [&str; 16] = [
 ];
 
 pub struct Bunny {
+    ids: super::Ids,
     key: String,
     url: String,
     http: Client,
@@ -22,6 +23,7 @@ impl Bunny {
             key,
             url: base("bunny", "https://api.bunny.net"),
             http: client(),
+            ids: Default::default(),
         }
     }
 
@@ -31,7 +33,11 @@ impl Bunny {
             .header("AccessKey", &self.key)
     }
 
-    fn zone_id(&self, zone: &str) -> Result<u64> {
+    fn zone_id(&self, zone: &str) -> Result<String> {
+        self.ids.get(zone, || self.find_zone(zone))
+    }
+
+    fn find_zone(&self, zone: &str) -> Result<String> {
         let res = json(
             "bunny",
             self.req(reqwest::Method::GET, "/dnszone").query(&[
@@ -44,7 +50,7 @@ impl Bunny {
             a.iter()
                 .find(|z| z["Domain"].as_str().map(str::to_lowercase).as_deref() == Some(zone))
         }) {
-            Some(z) => Ok(z["Id"].as_u64().unwrap_or_default()),
+            Some(z) => Ok(z["Id"].to_string()),
             None => bail!("bunny has no zone {zone}"),
         }
     }

@@ -20,6 +20,23 @@ pub trait Provider: Send + Sync {
     fn writable(&self) -> bool {
         true
     }
+    fn min_ttl(&self) -> u32 {
+        0
+    }
+}
+
+#[derive(Default)]
+pub struct Ids(std::sync::Mutex<BTreeMap<String, String>>);
+
+impl Ids {
+    pub fn get(&self, zone: &str, find: impl FnOnce() -> Result<String>) -> Result<String> {
+        if let Some(id) = self.0.lock().unwrap().get(zone) {
+            return Ok(id.clone());
+        }
+        let id = find()?;
+        self.0.lock().unwrap().insert(zone.into(), id.clone());
+        Ok(id)
+    }
 }
 
 pub struct Spec {
@@ -151,6 +168,9 @@ pub trait RecordApi: Send + Sync {
     fn update(&self, zone: &str, rec: &Rec, ttl: u32, value: &str) -> Result<()>;
     fn delete(&self, zone: &str, rec: &Rec) -> Result<()>;
     fn default_ttl(&self) -> u32;
+    fn min_ttl(&self) -> u32 {
+        0
+    }
 }
 
 pub struct PerRecord<T>(pub T);
@@ -190,6 +210,10 @@ impl<T: RecordApi> Provider for PerRecord<T> {
 
     fn list(&self, zone: &str) -> Result<Vec<RRset>> {
         Ok(group(self.0.records(zone)?))
+    }
+
+    fn min_ttl(&self) -> u32 {
+        self.0.min_ttl()
     }
 
     fn apply(&self, zone: &str, ops: &[Op]) -> Result<()> {

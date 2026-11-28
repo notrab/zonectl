@@ -7,6 +7,7 @@ use reqwest::blocking::{Client, RequestBuilder};
 use serde_json::{Value, json};
 
 pub struct Cloudflare {
+    ids: super::Ids,
     token: String,
     url: String,
     http: Client,
@@ -18,6 +19,7 @@ impl Cloudflare {
             token,
             url: base("cloudflare", "https://api.cloudflare.com/client/v4"),
             http: client(),
+            ids: Default::default(),
         }
     }
 
@@ -43,6 +45,10 @@ impl Cloudflare {
     }
 
     fn zone_id(&self, zone: &str) -> Result<String> {
+        self.ids.get(zone, || self.find_zone(zone))
+    }
+
+    fn find_zone(&self, zone: &str) -> Result<String> {
         match self.paged("/zones", &[("name", zone)])?.first() {
             Some(z) => Ok(z["id"].as_str().unwrap_or_default().to_string()),
             None => bail!("cloudflare has no zone {zone}"),
