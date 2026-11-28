@@ -318,7 +318,11 @@ fn change(
 ) -> Result<()> {
     let (zone, p) = open(cfg, domain)?;
     let existing = p.list_for(&zone, hints)?;
-    let ops = clamp(edit(&existing)?, p.min_ttl());
+    let mut ops = clamp(edit(&existing)?, p.min_ttl());
+    if !p.writable() {
+        // Public DNS reports a cached, counting-down TTL, so only values can be compared.
+        ops.retain(|o| !matches!(o, Op::Update { before, after } if before.same_values(after)));
+    }
     if ops.is_empty() {
         println!("{zone} already matches; nothing to change");
         return Ok(());
