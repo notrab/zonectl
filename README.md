@@ -141,6 +141,15 @@ zonectl apply acme.co.uk -f zones/acme.co.uk.toml --prune --dry-run --exit-code
 
 `apply` changes only the name+type pairs the file lists. `--prune` also deletes records of those types that the file leaves out. `--prune-all` deletes everything the file leaves out. SOA, apex NS and provider-managed records are never touched.
 
+## Repository layout
+
+```
+cli/    the zonectl crate (Rust)
+site/   the zonectl website (SvelteKit and Tailwind, built as static files)
+```
+
+The root `Cargo.toml` is a Cargo workspace and the root `package.json` is a pnpm workspace, so both toolchains run from the repository root.
+
 ## Building
 
 ```sh
@@ -149,6 +158,17 @@ cargo test
 ```
 
 The tests drive the binary against local fake servers for Cloudflare, Namecheap, Route 53 and the manual provider. Every provider's base URL can be overridden with `ZONECTL_<PROVIDER>_URL`, and DNS-over-HTTPS with `ZONECTL_DOH_URL`.
+
+## Website
+
+```sh
+pnpm install
+pnpm dev       # http://localhost:5173
+pnpm build     # static files in site/build
+pnpm check     # svelte-check and TypeScript
+```
+
+The page copy lives in `site/src/lib/content.ts` and the terminal samples in `site/src/lib/samples.ts`. Keep the provider table there in step with the one above.
 
 ## Releasing
 

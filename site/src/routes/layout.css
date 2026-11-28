@@ -1,0 +1,285 @@
+@import 'tailwindcss';
+@import '@fontsource-variable/geist';
+@import '@fontsource-variable/geist-mono';
+
+/* Raw tokens. Light first, dark under prefers-color-scheme. */
+:root {
+	color-scheme: light;
+
+	--bg: #f7f7f8;
+	--bg-sunk: #efeff2;
+	--surface: #ffffff;
+	--ink: #131316;
+	--ink-2: #5e5f6e;
+	--ink-3: #9394a1;
+	--line: rgb(19 19 22 / 0.07);
+	--line-strong: rgb(19 19 22 / 0.12);
+
+	--accent: #0e9f77;
+	--accent-hi: #2cc596;
+	--accent-deep: #0a7d5d;
+	--accent-soft: rgb(14 159 119 / 0.09);
+	--glow: rgb(14 159 119 / 0.16);
+
+	--add: #0f8a5f;
+	--add-bg: rgb(15 138 95 / 0.08);
+	--mod: #b26b00;
+	--mod-bg: rgb(178 107 0 / 0.09);
+	--del: #d03c27;
+	--del-bg: rgb(208 60 39 / 0.08);
+
+	--code-bg: #131316;
+
+	--hl: inset 0 1px 0 rgb(255 255 255 / 0.95);
+	--sh-sm: 0 0 0 1px var(--line), 0 1px 2px rgb(19 19 22 / 0.06);
+	--sh:
+		0 0 0 1px var(--line), 0 1px 1px rgb(19 19 22 / 0.03), 0 2px 4px rgb(19 19 22 / 0.03),
+		0 8px 16px -4px rgb(19 19 22 / 0.06), 0 24px 40px -16px rgb(19 19 22 / 0.1);
+	--sh-lg:
+		0 0 0 1px var(--line), 0 2px 4px rgb(19 19 22 / 0.04), 0 16px 32px -8px rgb(19 19 22 / 0.1),
+		0 48px 96px -32px rgb(10 110 80 / 0.2);
+
+	--tray: rgb(255 255 255 / 0.55);
+	--btn-dark: linear-gradient(180deg, #3a3a44 0%, #1a1a20 100%);
+	--btn-dark-fg: #ffffff;
+	--btn-dark-ring: #0e0e12;
+	--dots: rgb(19 19 22 / 0.09);
+}
+
+@media (prefers-color-scheme: dark) {
+	:root {
+		color-scheme: dark;
+
+		--bg: #0b0b0e;
+		--bg-sunk: #121217;
+		--surface: #17171d;
+		--ink: #f3f3f6;
+		--ink-2: #a4a5b3;
+		--ink-3: #6f707d;
+		--line: rgb(255 255 255 / 0.07);
+		--line-strong: rgb(255 255 255 / 0.13);
+
+		--accent: #2cc596;
+		--accent-hi: #5ad9b0;
+		--accent-deep: #11a07a;
+		--accent-soft: rgb(44 197 150 / 0.14);
+		--glow: rgb(44 197 150 / 0.2);
+
+		--add: #50d6a0;
+		--add-bg: rgb(80 214 160 / 0.1);
+		--mod: #f2b75c;
+		--mod-bg: rgb(242 183 92 / 0.1);
+		--del: #ff8b78;
+		--del-bg: rgb(255 139 120 / 0.1);
+
+		--code-bg: #0e0e12;
+
+		--hl: inset 0 1px 0 rgb(255 255 255 / 0.05);
+		--sh-sm: 0 0 0 1px var(--line), 0 1px 2px rgb(0 0 0 / 0.5);
+		--sh:
+			0 0 0 1px var(--line), 0 8px 16px -4px rgb(0 0 0 / 0.5), 0 24px 40px -16px rgb(0 0 0 / 0.6);
+		--sh-lg:
+			0 0 0 1px var(--line), 0 16px 32px -8px rgb(0 0 0 / 0.6),
+			0 48px 96px -32px rgb(44 197 150 / 0.18);
+
+		--tray: rgb(255 255 255 / 0.03);
+		--btn-dark: linear-gradient(180deg, #ffffff 0%, #dcdce3 100%);
+		--btn-dark-fg: #131316;
+		--btn-dark-ring: rgb(255 255 255 / 0.25);
+		--dots: rgb(255 255 255 / 0.07);
+	}
+}
+
+@theme inline {
+	--font-sans: 'Geist Variable', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif;
+	--font-mono: 'Geist Mono Variable', ui-monospace, SFMono-Regular, Menlo, monospace;
+
+	--color-canvas: var(--bg);
+	--color-sunk: var(--bg-sunk);
+	--color-surface: var(--surface);
+	--color-ink: var(--ink);
+	--color-ink-2: var(--ink-2);
+	--color-ink-3: var(--ink-3);
+	--color-line: var(--line);
+	--color-line-strong: var(--line-strong);
+
+	--color-accent: var(--accent);
+	--color-accent-hi: var(--accent-hi);
+	--color-accent-deep: var(--accent-deep);
+	--color-accent-soft: var(--accent-soft);
+
+	--color-add: var(--add);
+	--color-add-bg: var(--add-bg);
+	--color-mod: var(--mod);
+	--color-mod-bg: var(--mod-bg);
+	--color-del: var(--del);
+	--color-del-bg: var(--del-bg);
+	--color-readonly: #f2b75c;
+
+	--color-code: var(--code-bg);
+	--color-term: #0f0e15;
+	--color-band: #0c0b12;
+}
+
+/* Terminal and code colours stay the same in both themes: the code surface is always dark. */
+@theme {
+	--color-term-fg: #e8e8ee;
+	--color-term-dim: #6e6f7c;
+	--color-term-out: #a7a8b6;
+	--color-term-prompt: #5ad9b0;
+	--color-term-add: #6ee2b3;
+	--color-term-mod: #ffd080;
+	--color-term-del: #ff9a88;
+	--color-term-key: #b6a3ff;
+	--color-term-str: #9fe3c8;
+
+	--animate-rise: rise 0.35s ease both;
+	--animate-spin-slow: spin 1.6s linear infinite;
+
+	@keyframes rise {
+		from {
+			transform: translateY(6px);
+		}
+		to {
+			transform: none;
+		}
+	}
+}
+
+/* Surfaces. These stack several shadows, which is easier to read as a named utility. */
+@utility raised {
+	background: var(--surface);
+	box-shadow: var(--sh-sm), var(--hl);
+}
+@utility card {
+	background: var(--surface);
+	box-shadow: var(--sh), var(--hl);
+}
+@utility float {
+	background: var(--surface);
+	box-shadow: var(--sh-lg), var(--hl);
+}
+@utility inset-line {
+	box-shadow: inset 0 0 0 1px var(--line);
+}
+@utility tray {
+	background: var(--tray);
+	box-shadow:
+		inset 0 0 0 1px var(--line),
+		var(--sh-lg);
+	backdrop-filter: blur(6px);
+}
+@utility fill-accent {
+	color: #fff;
+	background: linear-gradient(180deg, var(--accent-hi), var(--accent-deep));
+	box-shadow:
+		0 0 0 1px var(--accent-deep),
+		inset 0 1px 0 rgb(255 255 255 / 0.32);
+}
+@utility code-window {
+	box-shadow:
+		0 0 0 1px rgb(0 0 0 / 0.7),
+		inset 0 1px 0 rgb(255 255 255 / 0.07),
+		var(--sh);
+}
+@utility dots {
+	background-image: radial-gradient(var(--dots) 1px, transparent 1.2px);
+	background-size: 18px 18px;
+}
+
+@utility btn-accent {
+	color: #fff;
+	background: linear-gradient(
+		180deg,
+		var(--accent-hi) 0%,
+		var(--accent) 55%,
+		var(--accent-deep) 100%
+	);
+	box-shadow:
+		0 0 0 1px var(--accent-deep),
+		inset 0 1px 0 rgb(255 255 255 / 0.32),
+		inset 0 -1px 0 rgb(0 0 0 / 0.12),
+		0 1px 2px rgb(10 90 70 / 0.3),
+		0 6px 16px -6px rgb(14 159 119 / 0.7);
+	&:hover {
+		filter: brightness(1.07);
+	}
+}
+@utility btn-dark {
+	color: var(--btn-dark-fg);
+	background: var(--btn-dark);
+	box-shadow:
+		0 0 0 1px var(--btn-dark-ring),
+		inset 0 1px 0 rgb(255 255 255 / 0.15),
+		0 1px 2px rgb(0 0 0 / 0.2),
+		0 6px 14px -6px rgb(0 0 0 / 0.4);
+	&:hover {
+		filter: brightness(1.12);
+	}
+}
+@utility btn-light {
+	color: var(--ink);
+	background: var(--surface);
+	box-shadow: var(--sh-sm), var(--hl);
+	&:hover {
+		box-shadow:
+			0 0 0 1px var(--line-strong),
+			0 2px 4px rgb(19 19 22 / 0.07),
+			var(--hl);
+	}
+}
+
+@layer base {
+	html {
+		scroll-padding-top: 72px;
+	}
+	body {
+		@apply bg-canvas font-sans text-base/relaxed text-ink antialiased;
+	}
+	h1,
+	h2,
+	h3 {
+		text-wrap: balance;
+	}
+	p {
+		text-wrap: pretty;
+	}
+	:focus-visible {
+		outline: 2px solid var(--accent);
+		outline-offset: 2px;
+		border-radius: 8px;
+	}
+	/* Inline code inside running text */
+	:where(p, li) code {
+		@apply rounded-[5px] px-[5px] py-px font-mono text-[0.86em] whitespace-nowrap raised;
+	}
+}
+
+/* Syntax tokens for the terminal and code samples. */
+@layer components {
+	.t-p {
+		@apply text-term-prompt select-none;
+	}
+	.t-o {
+		@apply text-term-out;
+	}
+	.t-c {
+		@apply text-term-dim;
+	}
+	.t-ok,
+	.t-add {
+		@apply text-term-add;
+	}
+	.t-mod {
+		@apply text-term-mod;
+	}
+	.t-del {
+		@apply text-term-del;
+	}
+	.t-k {
+		@apply text-term-key;
+	}
+	.t-s {
+		@apply text-term-str;
+	}
+}

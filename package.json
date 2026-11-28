@@ -1,0 +1,14 @@
+{
+	"name": "zonectl-monorepo",
+	"private": true,
+	"type": "module",
+	"packageManager": "pnpm@11.25.0",
+	"scripts": {
+		"dev": "pnpm --filter @zonectl/site dev",
+		"build": "pnpm --filter @zonectl/site build",
+		"preview": "pnpm --filter @zonectl/site preview",
+		"check": "pnpm --filter @zonectl/site check",
+		"lint": "pnpm --filter @zonectl/site lint",
+		"format": "pnpm --filter @zonectl/site format"
+	}
+}

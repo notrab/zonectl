@@ -1,0 +1,6 @@
+packages:
+  - site
+
+engineStrict: true
+allowBuilds:
+  esbuild: true
