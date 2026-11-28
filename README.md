@@ -176,7 +176,7 @@ The page copy lives in `site/src/lib/content.ts` and the terminal samples in `si
 
 ## Releasing
 
-1. Bump `version` in `Cargo.toml`, commit, then `git tag v0.2.0 && git push --tags`.
+1. Bump `version` in `cli/Cargo.toml` and run `cargo check` so `Cargo.lock` follows, commit, then `git tag v0.2.0 && git push origin v0.2.0`.
 2. The release workflow builds binaries for macOS, Linux and Windows and publishes them with `SHA256SUMS`.
-3. `cargo publish`
-4. `packaging/brew-formula.sh 0.2.0 > ../homebrew-tap/Formula/zonectl.rb`, then commit and push the tap.
+3. `cargo publish -p zonectl`
+4. `packaging/brew-formula.sh 0.2.0 > ../homebrew-tap/Formula/zonectl.rb`, then commit and push the tap (a clone of github.com/notrab/homebrew-tap next to this repo).

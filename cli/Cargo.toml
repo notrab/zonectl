@@ -6,7 +6,7 @@ description = "One CLI for DNS across every registrar your domains and your clie
 license = "MIT"
 repository = "https://github.com/notrab/zonectl"
 readme = "../README.md"
-keywords = ["dns", "cli", "cloudflare", "route53", "namecheap"]
+keywords = ["dns", "cli", "bunny", "cloudflare", "route53"]
 categories = ["command-line-utilities", "network-programming"]
 
 [dependencies]
