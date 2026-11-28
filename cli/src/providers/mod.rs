@@ -14,6 +14,7 @@ use crate::config::Account;
 use crate::rrset::{Op, RRset, canonical};
 use crate::secrets;
 use anyhow::{Result, bail};
+use serde_json::Value;
 use std::collections::BTreeMap;
 
 pub trait Provider: Send + Sync {
@@ -101,10 +102,10 @@ pub const SPECS: &[Spec] = &[
     Spec {
         name: "godaddy",
         title: "GoDaddy",
-        hint: "Production API key and secret",
-        secrets: &["api_key", "api_secret"],
+        hint: "Personal access token",
+        secrets: &["token"],
         options: &[],
-        note: "Production key from developer.godaddy.com; GoDaddy limits API access to larger accounts",
+        note: "Personal access token from developer.godaddy.com, with access to your domains' DNS",
     },
     Spec {
         name: "route53",
@@ -128,7 +129,7 @@ pub const SPECS: &[Spec] = &[
         hint: "Account API token",
         secrets: &["token"],
         options: &[],
-        note: "Account API token from dnsimple.com > Account > Automation (user tokens also need --option account_id=...)",
+        note: "Account API token from dnsimple.com > Account > Automation (a user token with several accounts also needs --option account_id=...)",
     },
     Spec {
         name: "vercel",
@@ -200,6 +201,11 @@ pub fn spec(provider: &str) -> Result<&'static Spec> {
 
 pub fn build(account_name: &str, account: &Account) -> Result<Box<dyn Provider>> {
     let spec = spec(&account.provider)?;
+    if spec.name == "godaddy" && account.secrets.contains_key("api_secret") {
+        bail!(
+            "GoDaddy has retired API keys in favour of personal access tokens; create one at developer.godaddy.com, then run `zonectl account add {account_name}` to save it"
+        );
+    }
     let mut s = BTreeMap::new();
     for field in spec.secrets {
         let reference = account
@@ -241,7 +247,7 @@ pub fn build(account_name: &str, account: &Account) -> Result<Box<dyn Provider>>
             take("api_key"),
             opt("client_ip")?,
         )),
-        "godaddy" => Box::new(godaddy::GoDaddy::new(take("api_key"), take("api_secret"))),
+        "godaddy" => Box::new(godaddy::GoDaddy::new(take("token"))),
         "route53" => Box::new(route53::Route53::new(
             take("access_key_id"),
             take("secret_access_key"),
@@ -252,6 +258,7 @@ pub fn build(account_name: &str, account: &Account) -> Result<Box<dyn Provider>>
     })
 }
 
+#[derive(Debug, PartialEq)]
 pub struct Rec {
     pub id: String,
     pub name: String,
@@ -303,6 +310,87 @@ pub fn ordered(ops: &[Op]) -> Vec<&Op> {
     v
 }
 
+/// One call `PerRecord` makes to apply a plan.
+#[derive(Debug, PartialEq)]
+pub enum Step<'a> {
+    Create {
+        name: &'a str,
+        rtype: &'a str,
+        ttl: u32,
+        value: &'a str,
+    },
+    Update {
+        rec: &'a Rec,
+        ttl: u32,
+        value: &'a str,
+    },
+    Delete(&'a Rec),
+}
+
+fn records_of<'a>(recs: &'a [Rec], s: &RRset) -> Vec<&'a Rec> {
+    recs.iter()
+        .filter(|r| r.name == s.name && r.rtype == s.rtype)
+        .collect()
+}
+
+/// The calls that turn `recs`, the zone's records, into what `ops` asks for.
+/// A changed set reuses its records where it can, so swapping one value is a
+/// single update rather than a delete and a create.
+pub fn steps<'a>(recs: &'a [Rec], ops: &'a [Op], default_ttl: u32) -> Vec<Step<'a>> {
+    let mut out = vec![];
+    for op in ordered(ops) {
+        match op {
+            Op::Delete(s) => out.extend(records_of(recs, s).into_iter().map(Step::Delete)),
+            Op::Create(s) => {
+                let ttl = s.ttl.unwrap_or(default_ttl);
+                out.extend(s.values.iter().map(|v| Step::Create {
+                    name: &s.name,
+                    rtype: &s.rtype,
+                    ttl,
+                    value: v,
+                }));
+            }
+            Op::Update { after, .. } => {
+                let ttl = after.ttl.unwrap_or(default_ttl);
+                let key = |v: &str| canonical(&after.rtype, v);
+                let current = records_of(recs, after);
+                let wanted: Vec<String> = after.values.iter().map(|v| key(v)).collect();
+                let mut missing: Vec<&String> = after
+                    .values
+                    .iter()
+                    .filter(|v| !current.iter().any(|r| key(&r.value) == key(v)))
+                    .collect();
+                for r in current {
+                    if wanted.contains(&key(&r.value)) {
+                        if r.ttl != ttl {
+                            out.push(Step::Update {
+                                rec: r,
+                                ttl,
+                                value: &r.value,
+                            });
+                        }
+                    } else if let Some(v) = missing.pop() {
+                        out.push(Step::Update {
+                            rec: r,
+                            ttl,
+                            value: v,
+                        });
+                    } else {
+                        out.push(Step::Delete(r));
+                    }
+                }
+                out.extend(missing.into_iter().map(|v| Step::Create {
+                    name: &after.name,
+                    rtype: &after.rtype,
+                    ttl,
+                    value: v,
+                }));
+            }
+        }
+    }
+    out
+}
+
 impl<T: RecordApi> Provider for PerRecord<T> {
     fn zones(&self) -> Result<Vec<String>> {
         self.0.zones()
@@ -319,74 +407,40 @@ impl<T: RecordApi> Provider for PerRecord<T> {
     fn apply(&self, zone: &str, ops: &[Op]) -> Result<()> {
         let api = &self.0;
         let recs = api.records(zone)?;
-        let of = |s: &RRset| {
-            recs.iter()
-                .filter(|r| r.name == s.name && r.rtype == s.rtype)
-                .collect::<Vec<_>>()
-        };
-        for op in ordered(ops) {
-            match op {
-                Op::Delete(s) => {
-                    for r in of(s) {
-                        api.delete(zone, r)?;
-                    }
-                }
-                Op::Create(s) => {
-                    for v in &s.values {
-                        api.create(
-                            zone,
-                            &s.name,
-                            &s.rtype,
-                            s.ttl.unwrap_or(api.default_ttl()),
-                            v,
-                        )?;
-                    }
-                }
-                Op::Update { after, .. } => {
-                    let ttl = after.ttl.unwrap_or(api.default_ttl());
-                    let wanted: Vec<String> = after
-                        .values
-                        .iter()
-                        .map(|v| canonical(&after.rtype, v))
-                        .collect();
-                    let current = of(after);
-                    let mut missing: Vec<&String> = after
-                        .values
-                        .iter()
-                        .filter(|v| {
-                            !current.iter().any(|r| {
-                                canonical(&r.rtype, &r.value) == canonical(&after.rtype, v)
-                            })
-                        })
-                        .collect();
-                    for r in current {
-                        if wanted.contains(&canonical(&r.rtype, &r.value)) {
-                            if r.ttl != ttl {
-                                api.update(zone, r, ttl, &r.value)?;
-                            }
-                        } else if let Some(v) = missing.pop() {
-                            api.update(zone, r, ttl, v)?;
-                        } else {
-                            api.delete(zone, r)?;
-                        }
-                    }
-                    for v in missing {
-                        api.create(zone, &after.name, &after.rtype, ttl, v)?;
-                    }
-                }
+        for step in steps(&recs, ops, api.default_ttl()) {
+            match step {
+                Step::Create {
+                    name,
+                    rtype,
+                    ttl,
+                    value,
+                } => api.create(zone, name, rtype, ttl, value)?,
+                Step::Update { rec, ttl, value } => api.update(zone, rec, ttl, value)?,
+                Step::Delete(rec) => api.delete(zone, rec)?,
             }
         }
         Ok(())
     }
 }
 
-pub fn split_value(rtype: &str, value: &str) -> (Option<u16>, String) {
-    let parts: Vec<&str> = value.split_whitespace().collect();
-    match rtype {
-        "MX" if parts.len() == 2 => (parts[0].parse().ok(), parts[1].to_string()),
-        "SRV" if parts.len() == 4 => (parts[0].parse().ok(), parts[1..].join(" ")),
-        _ => (None, value.to_string()),
-    }
+/// `v` as an array, or nothing.
+pub fn items(v: &Value) -> &[Value] {
+    v.as_array().map_or(&[], Vec::as_slice)
+}
+
+/// Each item's `key`, lowercased: domain names from a provider's zone list.
+pub fn domain_names(items: &[Value], key: &str) -> Vec<String> {
+    items
+        .iter()
+        .filter_map(|i| i[key].as_str().map(str::to_lowercase))
+        .collect()
+}
+
+/// A JSON number as a smaller integer, or 0 if it's missing or too big.
+pub fn num<T: TryFrom<u64> + Default>(v: &Value) -> T {
+    v.as_u64()
+        .and_then(|n| T::try_from(n).ok())
+        .unwrap_or_default()
 }
 
 pub fn unquote(v: &str) -> String {
@@ -408,5 +462,99 @@ mod tests {
             "v=DKIM1; k=rsa; p=MIIB"
         );
         assert_eq!(super::unquote("plain text"), "plain text");
+    }
+
+    use super::{Rec, Step, steps};
+    use crate::rrset::{Op, RRset};
+
+    fn rec(id: &str, rtype: &str, ttl: u32, value: &str) -> Rec {
+        Rec {
+            id: id.into(),
+            name: "@".into(),
+            rtype: rtype.into(),
+            ttl,
+            value: value.into(),
+            readonly: false,
+        }
+    }
+
+    fn set(rtype: &str, ttl: u32, values: &[&str]) -> RRset {
+        RRset::new(
+            "@",
+            rtype,
+            Some(ttl),
+            values.iter().map(|v| v.to_string()).collect(),
+        )
+    }
+
+    #[test]
+    fn update_keeps_matching_records_and_reuses_the_rest() {
+        let recs = [
+            rec("1", "A", 300, "1.1.1.1"),
+            rec("2", "A", 300, "2.2.2.2"),
+            rec("3", "A", 300, "3.3.3.3"),
+        ];
+        let after = set("A", 300, &["1.1.1.1", "4.4.4.4"]);
+        let ops = [Op::Update {
+            before: after.clone(),
+            after,
+        }];
+        assert_eq!(
+            steps(&recs, &ops, 60),
+            vec![
+                Step::Update {
+                    rec: &recs[1],
+                    ttl: 300,
+                    value: "4.4.4.4"
+                },
+                Step::Delete(&recs[2]),
+            ]
+        );
+    }
+
+    #[test]
+    fn update_changes_ttl_in_place_and_creates_extra_values() {
+        let recs = [rec("1", "MX", 300, "10 Mail.Example.com.")];
+        let after = set("MX", 600, &["10 mail.example.com", "20 mx2.example.com"]);
+        let ops = [Op::Update {
+            before: after.clone(),
+            after,
+        }];
+        assert_eq!(
+            steps(&recs, &ops, 60),
+            vec![
+                Step::Update {
+                    rec: &recs[0],
+                    ttl: 600,
+                    value: "10 Mail.Example.com."
+                },
+                Step::Create {
+                    name: "@",
+                    rtype: "MX",
+                    ttl: 600,
+                    value: "20 mx2.example.com"
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn deletes_run_before_creates() {
+        let recs = [rec("1", "A", 300, "1.1.1.1")];
+        let mut cname = RRset::new("@", "ALIAS", None, vec!["edge.example.net".into()]);
+        cname.ttl = None;
+        let ops = [Op::Create(cname), Op::Delete(set("A", 300, &["1.1.1.1"]))];
+        assert_eq!(
+            steps(&recs, &ops, 60),
+            vec![
+                Step::Delete(&recs[0]),
+                Step::Create {
+                    name: "@",
+                    rtype: "ALIAS",
+                    ttl: 60,
+                    value: "edge.example.net"
+                },
+            ]
+        );
     }
 }

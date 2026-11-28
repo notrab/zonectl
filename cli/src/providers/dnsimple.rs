@@ -1,18 +1,15 @@
-use super::{Rec, RecordApi, split_value, unquote};
-use crate::http::{base, client, json};
+use super::{Rec, RecordApi, domain_names, items, unquote};
+use crate::http::{Api, Auth, pages};
 use crate::providers::route53::txt_encode;
-use crate::rrset::{host, relative};
+use crate::rrset::{host, relative, split_priority};
 use anyhow::{Result, bail};
 use reqwest::Method;
-use reqwest::blocking::{Client, RequestBuilder};
 use serde_json::{Value, json};
 use std::sync::OnceLock;
 
 pub struct Dnsimple {
-    token: String,
+    api: Api,
     account: OnceLock<String>,
-    url: String,
-    http: Client,
 }
 
 impl Dnsimple {
@@ -22,52 +19,46 @@ impl Dnsimple {
             let _ = cell.set(a);
         }
         Dnsimple {
-            token,
+            api: Api::new(
+                "dnsimple",
+                "https://api.dnsimple.com/v2",
+                Auth::Bearer(token),
+            ),
             account: cell,
-            url: base("dnsimple", "https://api.dnsimple.com/v2"),
-            http: client(),
         }
-    }
-
-    fn req(&self, method: Method, path: &str) -> RequestBuilder {
-        self.http
-            .request(method, format!("{}{path}", self.url))
-            .bearer_auth(&self.token)
     }
 
     fn account(&self) -> Result<String> {
         if let Some(a) = self.account.get() {
             return Ok(a.clone());
         }
-        let who = json("dnsimple", self.req(Method::GET, "/whoami"))?;
-        let Some(id) = who["data"]["account"]["id"].as_u64() else {
-            bail!(
-                "dnsimple user tokens need --option account_id=<id>; an account token works without it"
-            );
+        // An account token names its account. A user token doesn't, but works
+        // when the user has only one account.
+        let who = self.api.get("/whoami")?;
+        let id = match who["data"]["account"]["id"].as_u64() {
+            Some(id) => id,
+            None => match items(&self.api.get("/accounts")?["data"]) {
+                [only] if only["id"].is_u64() => only["id"].as_u64().unwrap_or_default(),
+                _ => bail!(
+                    "this dnsimple user token can see several accounts; pick one with --option account_id=<id>"
+                ),
+            },
         };
         Ok(self.account.get_or_init(|| id.to_string()).clone())
     }
 
     fn all(&self, path: &str) -> Result<Vec<Value>> {
-        let account = self.account()?;
-        let mut out = vec![];
-        for page in 1.. {
+        let path = format!("/{}{path}", self.account()?);
+        pages(|page| {
             let q = [("page", page.to_string()), ("per_page", "100".into())];
-            let res = json(
-                "dnsimple",
-                self.req(Method::GET, &format!("/{account}{path}"))
-                    .query(&q),
-            )?;
-            out.extend(res["data"].as_array().cloned().unwrap_or_default());
-            if page >= res["pagination"]["total_pages"].as_u64().unwrap_or(1) {
-                break;
-            }
-        }
-        Ok(out)
+            let res = self.api.get_with(&path, &q)?;
+            let more = u64::from(page) < res["pagination"]["total_pages"].as_u64().unwrap_or(1);
+            Ok((items(&res["data"]).to_vec(), more))
+        })
     }
 
     fn body(name: &str, rtype: &str, ttl: u32, value: &str) -> Value {
-        let (prio, rest) = split_value(rtype, value);
+        let (prio, rest) = split_priority(rtype, value);
         let content = match rtype {
             "TXT" if value.len() > 255 => txt_encode(value),
             _ => rest,
@@ -76,7 +67,7 @@ impl Dnsimple {
             "type": rtype,
             "name": if name == "@" { "" } else { name },
             "content": content,
-            "ttl": ttl.max(60),
+            "ttl": ttl,
         });
         if let Some(p) = prio {
             b["priority"] = json!(p);
@@ -87,11 +78,7 @@ impl Dnsimple {
 
 impl RecordApi for Dnsimple {
     fn zones(&self) -> Result<Vec<String>> {
-        Ok(self
-            .all("/zones")?
-            .iter()
-            .filter_map(|z| z["name"].as_str().map(str::to_lowercase))
-            .collect())
+        Ok(domain_names(&self.all("/zones")?, "name"))
     }
 
     fn records(&self, zone: &str) -> Result<Vec<Rec>> {
@@ -125,19 +112,19 @@ impl RecordApi for Dnsimple {
     fn create(&self, zone: &str, name: &str, rtype: &str, ttl: u32, value: &str) -> Result<()> {
         let path = format!("/{}/zones/{zone}/records", self.account()?);
         let body = Self::body(name, rtype, ttl, value);
-        json("dnsimple", self.req(Method::POST, &path).json(&body)).map(|_| ())
+        self.api.send(Method::POST, &path, &body)
     }
 
     fn update(&self, zone: &str, rec: &Rec, ttl: u32, value: &str) -> Result<()> {
         let path = format!("/{}/zones/{zone}/records/{}", self.account()?, rec.id);
         let mut body = Self::body(&rec.name, &rec.rtype, ttl, value);
         body.as_object_mut().map(|o| o.remove("type"));
-        json("dnsimple", self.req(Method::PATCH, &path).json(&body)).map(|_| ())
+        self.api.send(Method::PATCH, &path, &body)
     }
 
     fn delete(&self, zone: &str, rec: &Rec) -> Result<()> {
         let path = format!("/{}/zones/{zone}/records/{}", self.account()?, rec.id);
-        json("dnsimple", self.req(Method::DELETE, &path)).map(|_| ())
+        self.api.delete(&path)
     }
 
     fn default_ttl(&self) -> u32 {

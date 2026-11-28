@@ -1,8 +1,8 @@
-use super::{Rec, RecordApi};
-use crate::http::{base, client, json};
-use crate::rrset::relative;
+use super::{Rec, RecordApi, items, num};
+use crate::http::{Api, Auth, pages};
+use crate::rrset::{Parts, relative};
 use anyhow::{Result, bail};
-use reqwest::blocking::{Client, RequestBuilder};
+use reqwest::Method;
 use serde_json::{Value, json};
 
 const TYPES: [&str; 16] = [
@@ -11,72 +11,78 @@ const TYPES: [&str; 16] = [
 ];
 
 pub struct Bunny {
+    api: Api,
     ids: super::Ids,
-    key: String,
-    url: String,
-    http: Client,
 }
 
 impl Bunny {
     pub fn new(key: String) -> Self {
         Bunny {
-            key,
-            url: base("bunny", "https://api.bunny.net"),
-            http: client(),
+            api: Api::new(
+                "bunny",
+                "https://api.bunny.net",
+                Auth::Header("AccessKey", key),
+            ),
             ids: Default::default(),
         }
     }
 
-    fn req(&self, method: reqwest::Method, path: &str) -> RequestBuilder {
-        self.http
-            .request(method, format!("{}{path}", self.url))
-            .header("AccessKey", &self.key)
-    }
-
     fn zone_id(&self, zone: &str) -> Result<String> {
-        self.ids.get(zone, || self.find_zone(zone))
-    }
-
-    fn find_zone(&self, zone: &str) -> Result<String> {
-        let res = json(
-            "bunny",
-            self.req(reqwest::Method::GET, "/dnszone").query(&[
-                ("search", zone),
-                ("perPage", "100"),
-                ("view", "1"),
-            ]),
-        )?;
-        match res["Items"].as_array().and_then(|a| {
-            a.iter()
+        self.ids.get(zone, || {
+            let res = self.api.get_with(
+                "/dnszone",
+                &[("search", zone), ("perPage", "100"), ("view", "1")],
+            )?;
+            match items(&res["Items"])
+                .iter()
                 .find(|z| z["Domain"].as_str().map(str::to_lowercase).as_deref() == Some(zone))
-        }) {
-            Some(z) => Ok(z["Id"].to_string()),
-            None => bail!("bunny has no zone {zone}"),
-        }
+            {
+                Some(z) => Ok(z["Id"].to_string()),
+                None => bail!("bunny has no zone {zone}"),
+            }
+        })
     }
 
-    fn body(&self, zone: &str, name: &str, rtype: &str, ttl: u32, value: &str) -> Result<Value> {
+    fn records_path(&self, zone: &str, rec: Option<&Rec>) -> Result<String> {
+        let id = self.zone_id(zone)?;
+        Ok(match rec {
+            Some(r) => format!("/dnszone/{id}/records/{}", r.id),
+            None => format!("/dnszone/{id}/records"),
+        })
+    }
+
+    fn body(zone: &str, name: &str, rtype: &str, ttl: u32, value: &str) -> Result<Value> {
         let Some(code) = TYPES.iter().position(|t| *t == rtype) else {
             bail!("bunny doesn't support {rtype} records")
         };
-        let p: Vec<&str> = value.split_whitespace().collect();
         let name = if name == "@" {
             String::new()
         } else {
             relative(name, zone)
         };
         let mut b = json!({ "Type": code, "Name": name, "Ttl": ttl, "Value": value });
-        match rtype {
-            "MX" => {
-                b = json!({ "Type": code, "Name": name, "Ttl": ttl, "Priority": p[0].parse::<u16>()?, "Value": p[1] })
+        match Parts::parse(rtype, value) {
+            Parts::Mx { priority, host } => {
+                b["Priority"] = json!(priority);
+                b["Value"] = json!(host);
             }
-            "SRV" => {
-                b = json!({ "Type": code, "Name": name, "Ttl": ttl, "Priority": p[0].parse::<u16>()?, "Weight": p[1].parse::<u16>()?, "Port": p[2].parse::<u16>()?, "Value": p[3] })
+            Parts::Srv {
+                priority,
+                weight,
+                port,
+                target,
+            } => {
+                b["Priority"] = json!(priority);
+                b["Weight"] = json!(weight);
+                b["Port"] = json!(port);
+                b["Value"] = json!(target);
             }
-            "CAA" => {
-                b = json!({ "Type": code, "Name": name, "Ttl": ttl, "Flags": p[0].parse::<u8>()?, "Tag": p[1], "Value": p[2..].join(" ").trim_matches('"') })
+            Parts::Caa { flags, tag, value } => {
+                b["Flags"] = json!(flags);
+                b["Tag"] = json!(tag);
+                b["Value"] = json!(value);
             }
-            _ => {}
+            Parts::Other(_) => {}
         }
         Ok(b)
     }
@@ -84,54 +90,53 @@ impl Bunny {
 
 impl RecordApi for Bunny {
     fn zones(&self) -> Result<Vec<String>> {
-        let mut out = vec![];
-        for page in 1.. {
-            let res = json(
-                "bunny",
-                self.req(reqwest::Method::GET, "/dnszone").query(&[
-                    ("page", page.to_string()),
-                    ("perPage", "1000".into()),
-                    ("view", "1".into()),
-                ]),
-            )?;
-            out.extend(
-                res["Items"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|z| z["Domain"].as_str().map(str::to_lowercase)),
-            );
-            if !res["HasMoreItems"].as_bool().unwrap_or(false) {
-                break;
-            }
-        }
-        Ok(out)
+        let zones = pages(|page| {
+            let q = [
+                ("page", page.to_string()),
+                ("perPage", "1000".into()),
+                ("view", "1".into()),
+            ];
+            let res = self.api.get_with("/dnszone", &q)?;
+            let more = res["HasMoreItems"].as_bool().unwrap_or(false);
+            Ok((items(&res["Items"]).to_vec(), more))
+        })?;
+        Ok(super::domain_names(&zones, "Domain"))
     }
 
     fn records(&self, zone: &str) -> Result<Vec<Rec>> {
         let id = self.zone_id(zone)?;
-        let res = json(
-            "bunny",
-            self.req(reqwest::Method::GET, &format!("/dnszone/{id}")),
-        )?;
-        Ok(res["Records"]
-            .as_array()
-            .into_iter()
-            .flatten()
+        let res = self.api.get(&format!("/dnszone/{id}"))?;
+        Ok(items(&res["Records"])
+            .iter()
             .map(|r| {
                 let rtype = TYPES
                     .get(r["Type"].as_u64().unwrap_or(99) as usize)
                     .copied()
                     .unwrap_or("UNKNOWN")
                     .to_string();
-                let v = r["Value"].as_str().unwrap_or("").to_string();
+                let v = r["Value"].as_str().unwrap_or("");
                 let value = match rtype.as_str() {
-                    "MX" => format!("{} {v}", r["Priority"]),
-                    "SRV" => format!("{} {} {} {v}", r["Priority"], r["Weight"], r["Port"]),
-                    "CAA" => format!("{} {} \"{v}\"", r["Flags"], r["Tag"].as_str().unwrap_or("")),
+                    "MX" => Parts::Mx {
+                        priority: num(&r["Priority"]),
+                        host: v,
+                    }
+                    .to_string(),
+                    "SRV" => Parts::Srv {
+                        priority: num(&r["Priority"]),
+                        weight: num(&r["Weight"]),
+                        port: num(&r["Port"]),
+                        target: v,
+                    }
+                    .to_string(),
+                    "CAA" => Parts::Caa {
+                        flags: num(&r["Flags"]),
+                        tag: r["Tag"].as_str().unwrap_or(""),
+                        value: v,
+                    }
+                    .to_string(),
                     "PULLZONE" => format!("pullzone:{}", r["AcceleratedPullZoneId"]),
                     "SCRIPT" => format!("script:{v}"),
-                    _ => v,
+                    _ => v.to_string(),
                 };
                 Rec {
                     id: r["Id"].to_string(),
@@ -149,38 +154,19 @@ impl RecordApi for Bunny {
     }
 
     fn create(&self, zone: &str, name: &str, rtype: &str, ttl: u32, value: &str) -> Result<()> {
-        let id = self.zone_id(zone)?;
-        json(
-            "bunny",
-            self.req(reqwest::Method::PUT, &format!("/dnszone/{id}/records"))
-                .json(&self.body(zone, name, rtype, ttl, value)?),
-        )?;
-        Ok(())
+        let body = Self::body(zone, name, rtype, ttl, value)?;
+        self.api
+            .send(Method::PUT, &self.records_path(zone, None)?, &body)
     }
 
     fn update(&self, zone: &str, rec: &Rec, ttl: u32, value: &str) -> Result<()> {
-        let id = self.zone_id(zone)?;
-        json(
-            "bunny",
-            self.req(
-                reqwest::Method::POST,
-                &format!("/dnszone/{id}/records/{}", rec.id),
-            )
-            .json(&self.body(zone, &rec.name, &rec.rtype, ttl, value)?),
-        )?;
-        Ok(())
+        let body = Self::body(zone, &rec.name, &rec.rtype, ttl, value)?;
+        self.api
+            .send(Method::POST, &self.records_path(zone, Some(rec))?, &body)
     }
 
     fn delete(&self, zone: &str, rec: &Rec) -> Result<()> {
-        let id = self.zone_id(zone)?;
-        json(
-            "bunny",
-            self.req(
-                reqwest::Method::DELETE,
-                &format!("/dnszone/{id}/records/{}", rec.id),
-            ),
-        )?;
-        Ok(())
+        self.api.delete(&self.records_path(zone, Some(rec))?)
     }
 
     fn default_ttl(&self) -> u32 {

@@ -1,18 +1,17 @@
 use super::Provider;
-use crate::http::{base, client, send};
+use crate::http::{Api, Auth};
 use crate::rrset::{Op, RRset};
 use anyhow::{Result, bail};
 use quick_xml::events::Event;
 use quick_xml::{Reader, XmlVersion};
-use reqwest::blocking::Client;
+use reqwest::Method;
 use std::collections::BTreeMap;
 
 pub struct Namecheap {
     user: String,
     key: String,
     ip: String,
-    url: String,
-    http: Client,
+    api: Api,
 }
 
 type Attrs = BTreeMap<String, String>;
@@ -59,8 +58,11 @@ impl Namecheap {
             user,
             key,
             ip,
-            url: base("namecheap", "https://api.namecheap.com/xml.response"),
-            http: client(),
+            api: Api::new(
+                "namecheap",
+                "https://api.namecheap.com/xml.response",
+                Auth::None,
+            ),
         }
     }
 
@@ -73,7 +75,7 @@ impl Namecheap {
             ("Command".into(), command.into()),
         ];
         q.extend_from_slice(params);
-        let xml = send("namecheap", self.http.post(&self.url).form(&q))?;
+        let xml = self.api.text(self.api.req(Method::POST, "").form(&q))?;
         check(&xml)?;
         Ok(xml)
     }

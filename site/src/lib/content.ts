@@ -113,10 +113,10 @@ export const providers = [
 		notes: 'Public hosted zones. Alias and routing-policy records shown, not changed'
 	},
 	{ name: 'Namecheap', notes: 'Turn on API access and allowlist your IP' },
-	{ name: 'GoDaddy', notes: 'GoDaddy only gives API access to larger accounts' },
+	{ name: 'GoDaddy', notes: 'Personal access token. A, AAAA, CNAME, MX, TXT and NS' },
 	{ name: 'Porkbun', notes: 'Turn on API access per domain. 600 s minimum TTL' },
 	{ name: 'IONOS', notes: 'Key from the IONOS developer portal' },
-	{ name: 'DNSimple', notes: 'Account token, or a user token plus account ID' },
+	{ name: 'DNSimple', notes: 'Account token, or a user token (plus account ID if it has several)' },
 	{ name: 'Vercel', notes: 'Personal and team domains' },
 	{ name: 'DigitalOcean', notes: 'Personal access token. 30 s minimum TTL' },
 	{

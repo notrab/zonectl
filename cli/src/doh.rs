@@ -1,4 +1,4 @@
-use crate::http::{base, client, json};
+use crate::http::{Api, Auth};
 use anyhow::Result;
 
 pub struct Answer {
@@ -28,11 +28,10 @@ pub fn type_name(code: u64) -> String {
 }
 
 pub fn lookup(name: &str, rtype: &str) -> Result<(u64, Vec<Answer>)> {
-    let url = base("doh", "https://cloudflare-dns.com/dns-query");
-    let res = json(
-        "dns-over-https",
-        client()
-            .get(url)
+    let api =
+        Api::new("doh", "https://cloudflare-dns.com/dns-query", Auth::None).label("dns-over-https");
+    let res = api.json(
+        api.req(reqwest::Method::GET, "")
             .query(&[("name", name), ("type", rtype)])
             .header("accept", "application/dns-json"),
     )?;

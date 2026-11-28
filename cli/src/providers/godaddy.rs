@@ -1,31 +1,20 @@
-use super::{Provider, ordered, split_value};
-use crate::http::{base, client, json};
-use crate::rrset::{Op, RRset};
+use super::{Provider, domain_names, items, ordered};
+use crate::http::{Api, Auth};
+use crate::rrset::{Op, RRset, split_priority};
 use anyhow::{Result, bail};
 use reqwest::Method;
-use reqwest::blocking::{Client, RequestBuilder};
 use serde_json::json;
 use std::collections::BTreeMap;
 
-pub struct GoDaddy {
-    auth: String,
-    url: String,
-    http: Client,
-}
+pub struct GoDaddy(Api);
 
 impl GoDaddy {
-    pub fn new(key: String, secret: String) -> Self {
-        GoDaddy {
-            auth: format!("sso-key {key}:{secret}"),
-            url: base("godaddy", "https://api.godaddy.com/v1"),
-            http: client(),
-        }
-    }
-
-    fn req(&self, method: Method, path: &str) -> RequestBuilder {
-        self.http
-            .request(method, format!("{}{path}", self.url))
-            .header("Authorization", &self.auth)
+    pub fn new(token: String) -> Self {
+        GoDaddy(Api::new(
+            "godaddy",
+            "https://api.godaddy.com/v1",
+            Auth::Bearer(token),
+        ))
     }
 }
 
@@ -37,26 +26,16 @@ impl Provider for GoDaddy {
     }
 
     fn zones(&self) -> Result<Vec<String>> {
-        let res = json(
-            "godaddy",
-            self.req(Method::GET, "/domains")
-                .query(&[("limit", "1000"), ("statuses", "ACTIVE")]),
-        )?;
-        Ok(res
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|d| d["domain"].as_str().map(str::to_lowercase))
-            .collect())
+        let res = self
+            .0
+            .get_with("/domains", &[("limit", "1000"), ("statuses", "ACTIVE")])?;
+        Ok(domain_names(items(&res), "domain"))
     }
 
     fn list(&self, zone: &str) -> Result<Vec<RRset>> {
-        let res = json(
-            "godaddy",
-            self.req(Method::GET, &format!("/domains/{zone}/records")),
-        )?;
+        let res = self.0.get(&format!("/domains/{zone}/records"))?;
         let mut sets: BTreeMap<(String, String), RRset> = BTreeMap::new();
-        for r in res.as_array().into_iter().flatten() {
+        for r in items(&res) {
             let rtype = r["type"].as_str().unwrap_or("").to_string();
             let name = r["name"].as_str().unwrap_or("@").to_lowercase();
             let data = r["data"].as_str().unwrap_or("");
@@ -84,24 +63,21 @@ impl Provider for GoDaddy {
             }
             let path = format!("/domains/{zone}/records/{}/{}", s.rtype, s.name);
             match op {
-                Op::Delete(_) => {
-                    json("godaddy", self.req(Method::DELETE, &path))?;
-                }
+                Op::Delete(_) => self.0.delete(&path)?,
                 _ => {
                     let body: Vec<_> = s
                         .values
                         .iter()
                         .map(|v| {
-                            let (prio, data) = split_value(&s.rtype, v);
-                            let mut r =
-                                json!({ "data": data, "ttl": s.ttl.unwrap_or(3600).max(600) });
+                            let (prio, data) = split_priority(&s.rtype, v);
+                            let mut r = json!({ "data": data, "ttl": s.ttl.unwrap_or(3600) });
                             if let Some(p) = prio {
                                 r["priority"] = json!(p);
                             }
                             r
                         })
                         .collect();
-                    json("godaddy", self.req(Method::PUT, &path).json(&body))?;
+                    self.0.send(Method::PUT, &path, &body)?;
                 }
             }
         }

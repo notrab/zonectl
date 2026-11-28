@@ -1,34 +1,32 @@
-use super::{Rec, RecordApi, split_value, unquote};
-use crate::http::{base, client, json};
-use crate::rrset::relative;
+use super::{Rec, RecordApi, domain_names, items, unquote};
+use crate::http::{Api, Auth, pages};
+use crate::rrset::{relative, split_priority};
 use anyhow::{Result, bail};
-use reqwest::blocking::Client;
+use reqwest::Method;
 use serde_json::{Value, json};
 
 pub struct Porkbun {
+    api: Api,
     key: String,
     secret: String,
-    url: String,
-    http: Client,
 }
 
 impl Porkbun {
     pub fn new(key: String, secret: String) -> Self {
         Porkbun {
+            api: Api::new("porkbun", "https://api.porkbun.com/api/json/v3", Auth::None),
             key,
             secret,
-            url: base("porkbun", "https://api.porkbun.com/api/json/v3"),
-            http: client(),
         }
     }
 
+    /// Every Porkbun call is a POST with the keys in the JSON body.
     fn call(&self, path: &str, mut body: Value) -> Result<Value> {
         body["apikey"] = json!(self.key);
         body["secretapikey"] = json!(self.secret);
-        let res = json(
-            "porkbun",
-            self.http.post(format!("{}{path}", self.url)).json(&body),
-        )?;
+        let res = self
+            .api
+            .json(self.api.req(Method::POST, path).json(&body))?;
         if res["status"] != "SUCCESS" {
             bail!(
                 "porkbun: {}",
@@ -39,7 +37,7 @@ impl Porkbun {
     }
 
     fn body(name: &str, rtype: &str, ttl: u32, value: &str) -> Value {
-        let (prio, content) = split_value(rtype, value);
+        let (prio, content) = split_priority(rtype, value);
         let mut b = json!({ "name": if name == "@" { "" } else { name }, "type": rtype, "content": content, "ttl": ttl.to_string() });
         if let Some(p) = prio {
             b["prio"] = json!(p.to_string());
@@ -50,21 +48,21 @@ impl Porkbun {
 
 impl RecordApi for Porkbun {
     fn zones(&self) -> Result<Vec<String>> {
-        let res = self.call("/domain/listAll", json!({}))?;
-        Ok(res["domains"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|d| d["domain"].as_str().map(str::to_lowercase))
-            .collect())
+        // At most 1000 a call, from the `start` offset.
+        let domains = pages(|page| {
+            let start = (page - 1) * 1000;
+            let res = self.call("/domain/listAll", json!({ "start": start.to_string() }))?;
+            let batch = items(&res["domains"]).to_vec();
+            let more = batch.len() >= 1000;
+            Ok((batch, more))
+        })?;
+        Ok(domain_names(&domains, "domain"))
     }
 
     fn records(&self, zone: &str) -> Result<Vec<Rec>> {
         let res = self.call(&format!("/dns/retrieve/{zone}"), json!({}))?;
-        Ok(res["records"]
-            .as_array()
-            .into_iter()
-            .flatten()
+        Ok(items(&res["records"])
+            .iter()
             .map(|r| {
                 let rtype = r["type"].as_str().unwrap_or("").to_string();
                 let c = r["content"].as_str().unwrap_or("").to_string();
@@ -90,19 +88,14 @@ impl RecordApi for Porkbun {
     }
 
     fn create(&self, zone: &str, name: &str, rtype: &str, ttl: u32, value: &str) -> Result<()> {
-        self.call(
-            &format!("/dns/create/{zone}"),
-            Self::body(name, rtype, ttl.max(600), value),
-        )
-        .map(|_| ())
+        let body = Self::body(name, rtype, ttl, value);
+        self.call(&format!("/dns/create/{zone}"), body).map(|_| ())
     }
 
     fn update(&self, zone: &str, rec: &Rec, ttl: u32, value: &str) -> Result<()> {
-        self.call(
-            &format!("/dns/edit/{zone}/{}", rec.id),
-            Self::body(&rec.name, &rec.rtype, ttl.max(600), value),
-        )
-        .map(|_| ())
+        let body = Self::body(&rec.name, &rec.rtype, ttl, value);
+        self.call(&format!("/dns/edit/{zone}/{}", rec.id), body)
+            .map(|_| ())
     }
 
     fn delete(&self, zone: &str, rec: &Rec) -> Result<()> {

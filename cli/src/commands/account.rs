@@ -94,6 +94,14 @@ fn add(cfg: &mut Config, args: AccountAddArgs) -> Result<()> {
             options: Default::default(),
             secrets: Default::default(),
         });
+    // Drop keys the provider no longer uses, like GoDaddy's old key and secret.
+    acct.secrets.retain(|field, reference| {
+        let used = spec.secrets.contains(&field.as_str());
+        if !used && reference == "keychain" {
+            secrets::forget(&name, field);
+        }
+        used
+    });
     acct.options.extend(options);
     for o in spec.options {
         if !acct.options.contains_key(*o) {

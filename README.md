@@ -40,10 +40,10 @@ Prebuilt binaries for macOS, Linux and Windows are on the [releases page](https:
 | `cloudflare` | `token` | Token with Zone:DNS:Edit. Updates keep the proxied flag |
 | `porkbun` | `api_key`, `secret_key` | Turn on API access per domain. Minimum TTL 600 |
 | `namecheap` | `api_key`, options `username`, `client_ip` | Allowlist your IP in the dashboard. Writes replace the whole host list, keeping records you didn't touch |
-| `godaddy` | `api_key`, `api_secret` | GoDaddy only gives API access to larger accounts. A, AAAA, CNAME, MX, TXT, NS |
+| `godaddy` | `token` | Personal access token. A, AAAA, CNAME, MX, TXT, NS |
 | `route53` | `access_key_id`, `secret_access_key` | Public zones. Alias and routing-policy records show as managed. `AWS_SESSION_TOKEN` is used if set |
 | `ionos` | `api_key` | Written as `prefix.secret` |
-| `dnsimple` | `token` | Account token. A user token also needs `--option account_id=...` |
+| `dnsimple` | `token` | Account token. A user token with several accounts also needs `--option account_id=...` |
 | `vercel` | `token` | Add `--option team_id=...` for team domains |
 | `digitalocean` | `token` | Minimum TTL 30 |
 | `manual` | nothing | Any registrar with no DNS API. `--provider 123-reg`, `fasthosts` and `other` all map here. Reads public DNS, and writes print the change for you to make in the dashboard |

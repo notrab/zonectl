@@ -1,10 +1,9 @@
 use super::Provider;
-use crate::http::{base, client, send};
+use crate::http::{Api, Auth};
 use crate::rrset::{Op, RRset, fqdn, host, relative};
 use anyhow::{Result, bail};
 use hmac::{Hmac, KeyInit, Mac};
 use reqwest::Method;
-use reqwest::blocking::Client;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
@@ -12,8 +11,7 @@ pub struct Route53 {
     key_id: String,
     secret: String,
     token: Option<String>,
-    url: String,
-    http: Client,
+    api: Api,
 }
 
 fn hmac(key: &[u8], data: &str) -> Vec<u8> {
@@ -221,8 +219,7 @@ impl Route53 {
             key_id,
             secret,
             token,
-            url: base("route53", "https://route53.amazonaws.com"),
-            http: client(),
+            api: Api::new("route53", "https://route53.amazonaws.com", Auth::None),
         }
     }
 
@@ -237,7 +234,8 @@ impl Route53 {
             "[year][month][day]T[hour][minute][second]Z"
         ))?;
         let host = self
-            .url
+            .api
+            .url()
             .split("://")
             .nth(1)
             .unwrap_or("")
@@ -257,14 +255,14 @@ impl Route53 {
             "route53",
         );
         let q = canonical_query(query);
-        let url = if q.is_empty() {
-            format!("{}{path}", self.url)
+        let path = if q.is_empty() {
+            path.to_string()
         } else {
-            format!("{}{path}?{q}", self.url)
+            format!("{path}?{q}")
         };
         let mut req = self
-            .http
-            .request(method, url)
+            .api
+            .req(method, &path)
             .header("Authorization", s.authorization);
         for (k, v) in s.headers {
             req = req.header(k, v);
@@ -272,7 +270,7 @@ impl Route53 {
         if let Some(b) = body {
             req = req.header("content-type", "application/xml").body(b);
         }
-        send("route53", req)
+        self.api.text(req)
     }
 
     fn all_zones(&self) -> Result<Vec<Zone>> {

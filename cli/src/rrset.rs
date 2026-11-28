@@ -1,6 +1,7 @@
 use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
 use std::net::{Ipv4Addr, Ipv6Addr};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -106,26 +107,134 @@ pub fn host(v: &str) -> String {
     }
 }
 
+/// The fields of an MX, SRV or CAA value, which most APIs store separately.
+/// Any other type, or a value that doesn't parse, is `Other`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Parts<'a> {
+    Mx {
+        priority: u16,
+        host: &'a str,
+    },
+    Srv {
+        priority: u16,
+        weight: u16,
+        port: u16,
+        target: &'a str,
+    },
+    Caa {
+        flags: u8,
+        tag: &'a str,
+        value: &'a str,
+    },
+    Other(&'a str),
+}
+
+/// The first word of `s`, and the rest.
+fn word(s: &str) -> (&str, &str) {
+    let s = s.trim();
+    match s.split_once(char::is_whitespace) {
+        Some((w, rest)) => (w, rest.trim_start()),
+        None => (s, ""),
+    }
+}
+
+/// `s` if it's exactly one word.
+fn one_word(s: &str) -> Option<&str> {
+    (!s.is_empty() && !s.contains(char::is_whitespace)).then_some(s)
+}
+
+impl<'a> Parts<'a> {
+    pub fn parse(rtype: &str, v: &'a str) -> Self {
+        Self::fields(rtype, v).unwrap_or(Parts::Other(v))
+    }
+
+    fn fields(rtype: &str, v: &'a str) -> Option<Self> {
+        let (first, rest) = word(v);
+        Some(match rtype {
+            "MX" => Parts::Mx {
+                priority: first.parse().ok()?,
+                host: one_word(rest)?,
+            },
+            "SRV" => {
+                let (weight, rest) = word(rest);
+                let (port, target) = word(rest);
+                Parts::Srv {
+                    priority: first.parse().ok()?,
+                    weight: weight.parse().ok()?,
+                    port: port.parse().ok()?,
+                    target: one_word(target)?,
+                }
+            }
+            "CAA" => {
+                let (tag, value) = word(rest);
+                if tag.is_empty() || value.is_empty() {
+                    return None;
+                }
+                Parts::Caa {
+                    flags: first.parse().ok()?,
+                    tag,
+                    value: value.trim_matches('"'),
+                }
+            }
+            _ => return None,
+        })
+    }
+}
+
+/// Zone-file presentation, the form zonectl shows and compares.
+impl fmt::Display for Parts<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        match self {
+            Parts::Mx { priority, host } => write!(f, "{priority} {host}"),
+            Parts::Srv {
+                priority,
+                weight,
+                port,
+                target,
+            } => write!(f, "{priority} {weight} {port} {target}"),
+            Parts::Caa { flags, tag, value } => write!(f, "{flags} {tag} \"{value}\""),
+            Parts::Other(v) => f.write_str(v),
+        }
+    }
+}
+
+/// An MX or SRV value's priority, for APIs that store it apart, and the rest
+/// of the value. Other values come back whole.
+pub fn split_priority(rtype: &str, v: &str) -> (Option<u16>, String) {
+    match Parts::parse(rtype, v) {
+        Parts::Mx { priority, host } => (Some(priority), host.to_string()),
+        Parts::Srv {
+            priority,
+            weight,
+            port,
+            target,
+        } => (Some(priority), format!("{weight} {port} {target}")),
+        _ => (None, v.to_string()),
+    }
+}
+
 pub fn canonical(rtype: &str, v: &str) -> String {
-    let parts: Vec<&str> = v.split_whitespace().collect();
-    match rtype {
-        "A" => v.trim().into(),
-        "AAAA" => v
+    match (rtype, Parts::parse(rtype, v)) {
+        ("A", _) => v.trim().into(),
+        ("AAAA", _) => v
             .trim()
             .parse::<Ipv6Addr>()
             .map(|a| a.to_string())
             .unwrap_or_else(|_| v.trim().to_lowercase()),
-        "CNAME" | "NS" | "PTR" | "ALIAS" => host(v),
-        "MX" if parts.len() == 2 => format!("{} {}", parts[0], host(parts[1])),
-        "SRV" if parts.len() == 4 => {
-            format!("{} {} {} {}", parts[0], parts[1], parts[2], host(parts[3]))
+        ("CNAME" | "NS" | "PTR" | "ALIAS", _) => host(v),
+        (_, Parts::Mx { priority, host: h }) => format!("{priority} {}", host(h)),
+        (
+            _,
+            Parts::Srv {
+                priority,
+                weight,
+                port,
+                target,
+            },
+        ) => format!("{priority} {weight} {port} {}", host(target)),
+        (_, Parts::Caa { flags, tag, value }) => {
+            format!("{flags} {} {value}", tag.to_lowercase())
         }
-        "CAA" if parts.len() >= 3 => format!(
-            "{} {} {}",
-            parts[0],
-            parts[1].to_lowercase(),
-            parts[2..].join(" ").trim_matches('"')
-        ),
         _ => v.to_string(),
     }
 }
@@ -182,13 +291,10 @@ pub fn check_name(n: &str) -> Result<()> {
 
 /// One value in zone-file presentation for `rtype`, e.g. `10 mail.example.com` for MX.
 pub fn check_value(rtype: &str, v: &str) -> Result<()> {
-    let parts: Vec<&str> = v.split_whitespace().collect();
     let fine = match rtype {
         "A" => v.trim().parse::<Ipv4Addr>().is_ok(),
         "AAAA" => v.trim().parse::<Ipv6Addr>().is_ok(),
-        "MX" => parts.len() == 2 && parts[0].parse::<u16>().is_ok(),
-        "SRV" => parts.len() == 4 && parts[..3].iter().all(|p| p.parse::<u16>().is_ok()),
-        "CAA" => parts.len() >= 3 && parts[0].parse::<u8>().is_ok(),
+        "MX" | "SRV" | "CAA" => !matches!(Parts::parse(rtype, v), Parts::Other(_)),
         _ => !v.is_empty(),
     };
     if !fine {
@@ -406,5 +512,44 @@ mod tests {
             ))
         );
         assert_eq!(relative("WWW.Example.com.", "example.com"), "www");
+    }
+
+    #[test]
+    fn parts_split_and_print_values() {
+        assert_eq!(
+            Parts::parse("MX", " 10  mail.example.com "),
+            Parts::Mx {
+                priority: 10,
+                host: "mail.example.com"
+            }
+        );
+        let srv = Parts::parse("SRV", "10 5 443 sip.example.net");
+        assert_eq!(srv.to_string(), "10 5 443 sip.example.net");
+        let caa = Parts::parse("CAA", "0 issue \"letsencrypt.org\"");
+        assert_eq!(
+            caa,
+            Parts::Caa {
+                flags: 0,
+                tag: "issue",
+                value: "letsencrypt.org"
+            }
+        );
+        assert_eq!(caa.to_string(), "0 issue \"letsencrypt.org\"");
+        for bad in ["mail.example.com", "10", "10 a b", "x mail.example.com"] {
+            assert_eq!(Parts::parse("MX", bad), Parts::Other(bad), "{bad}");
+        }
+        assert_eq!(
+            Parts::parse("SRV", "10 5 sip.example.net"),
+            Parts::Other("10 5 sip.example.net")
+        );
+        assert_eq!(Parts::parse("TXT", "10 x"), Parts::Other("10 x"));
+        assert_eq!(
+            split_priority("SRV", "10 5 443 t.net"),
+            (Some(10), "5 443 t.net".into())
+        );
+        assert_eq!(
+            split_priority("CAA", "0 issue x"),
+            (None, "0 issue x".into())
+        );
     }
 }
