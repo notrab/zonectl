@@ -1,44 +1,77 @@
 mod config;
 mod doh;
+mod guide;
 mod http;
 mod providers;
 mod rrset;
 mod secrets;
+mod ui;
 
 use anyhow::{Context, Result, bail};
-use clap::{Args, Parser, Subcommand};
+use clap::{Args, CommandFactory, Parser, Subcommand};
 use config::{Account, Config, Domain, normalize_domain};
 use providers::Provider;
 use rrset::{Op, PlanOptions, RRset, ZoneFile, canonical, plan, relative};
 use std::collections::BTreeMap;
 use std::io::{IsTerminal, Write};
 use std::path::PathBuf;
+use ui::{color, ecolor};
+
+const HELP: &str = "\
+\x1b[1;32m{name}\x1b[0m \x1b[2m{version}\x1b[0m
+{about}
+
+{usage-heading} {usage}
+
+{all-args}{after-help}";
+
+const AFTER_HELP: &str = "\
+\x1b[1;32mExamples:\x1b[0m
+  \x1b[1;36mzonectl account add cf --provider cloudflare\x1b[0m   Save a Cloudflare token to your keychain
+  \x1b[1;36mzonectl domain import cf --group personal\x1b[0m      Track every domain the account can see
+  \x1b[1;36mzonectl set acme.co.uk A @ 203.0.113.10\x1b[0m        Change a record, after showing the plan
+  \x1b[1;36mzonectl find 76.76.21.21 --group client\x1b[0m        Find client domains pointing at an IP
+
+Run \x1b[1;36mzonectl\x1b[0m on its own to see where you're up to.
+Docs: https://github.com/notrab/zonectl";
 
 #[derive(Parser)]
 #[command(
     name = "zonectl",
     version,
-    about = "One CLI for DNS across every registrar you use"
+    about = "One CLI for DNS across every registrar you use",
+    styles = ui::STYLES,
+    help_template = HELP,
+    after_help = AFTER_HELP
 )]
 struct Cli {
     #[arg(
         long,
         global = true,
         env = "ZONECTL_CONFIG",
+        hide_env_values = true,
         help = "Config file (default: ~/.config/zonectl/config.toml)"
     )]
     config: Option<PathBuf>,
     #[arg(long, global = true, help = "Print JSON instead of tables")]
     json: bool,
     #[command(subcommand)]
-    cmd: Cmd,
+    cmd: Option<Cmd>,
 }
 
 #[derive(Subcommand)]
 enum Cmd {
-    #[command(subcommand, about = "Provider logins")]
+    #[command(
+        subcommand,
+        about = "Connect provider logins",
+        arg_required_else_help = true
+    )]
     Account(AccountCmd),
-    #[command(subcommand, about = "Tracked domains and their groups")]
+    #[command(
+        subcommand,
+        about = "Track domains in groups",
+        arg_required_else_help = true
+    )]
     Domain(DomainCmd),
     #[command(about = "List groups and how many domains are in each")]
     Groups,
@@ -131,28 +164,28 @@ enum AccountCmd {
         about = "Add or update an account; prompts for keys and saves them to the OS keychain"
     )]
     Add {
+        #[arg(help = "A name you choose for this login, e.g. cf or acme-nc")]
         name: String,
-        #[arg(long, short)]
-        provider: String,
+        #[arg(long, short, value_parser = providers::possible_values(), ignore_case = true, help = "Where this account's DNS lives")]
+        provider: Option<String>,
         #[arg(long = "option", value_parser = kv, help = "Provider option, e.g. username=jamie")]
         options: Vec<(String, String)>,
         #[arg(long = "secret", value_parser = kv, help = "Read a key from op://vault/item/field or env:VAR instead of the keychain")]
         secrets: Vec<(String, String)>,
     },
+    #[command(about = "List connected accounts")]
     List,
     #[command(about = "Check an account's credentials by listing its domains")]
-    Test {
-        name: String,
-    },
-    Remove {
-        name: String,
-    },
+    Test { name: String },
+    #[command(about = "Disconnect an account and delete its keychain entries")]
+    Remove { name: String },
     #[command(about = "List supported providers and what each needs")]
     Providers,
 }
 
 #[derive(Subcommand)]
 enum DomainCmd {
+    #[command(about = "Track one domain")]
     Add {
         domain: String,
         #[arg(long, short)]
@@ -168,6 +201,7 @@ enum DomainCmd {
         #[arg(long, short, default_value = "personal")]
         group: String,
     },
+    #[command(about = "List tracked domains")]
     List {
         #[arg(long, short)]
         group: Option<String>,
@@ -179,23 +213,14 @@ enum DomainCmd {
         #[arg(long, short)]
         group: String,
     },
-    Remove {
-        domain: String,
-    },
+    #[command(about = "Stop tracking a domain (its DNS is untouched)")]
+    Remove { domain: String },
 }
 
 fn kv(s: &str) -> Result<(String, String), String> {
     s.split_once('=')
         .map(|(k, v)| (k.trim().to_string(), v.trim().to_string()))
         .ok_or_else(|| format!("expected key=value, got {s}"))
-}
-
-fn color(code: &str, s: &str) -> String {
-    if std::io::stdout().is_terminal() && std::env::var_os("NO_COLOR").is_none() {
-        format!("\x1b[{code}m{s}\x1b[0m")
-    } else {
-        s.to_string()
-    }
 }
 
 fn table(rows: &[Vec<String>]) {
@@ -411,7 +436,7 @@ fn desired(zone: &str, rtype: &str, name: &str, ttl: Option<u32>, values: Vec<St
 
 fn main() {
     if let Err(e) = run(Cli::parse()) {
-        eprintln!("{} {e:#}", color("31", "error:"));
+        eprintln!("{} {e:#}", ecolor(ui::RED, "error:"));
         std::process::exit(1);
     }
 }
@@ -419,7 +444,23 @@ fn main() {
 fn run(cli: Cli) -> Result<()> {
     let mut cfg = Config::load(cli.config)?;
     let json = cli.json;
-    match cli.cmd {
+    let Some(cmd) = cli.cmd else {
+        if json {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&serde_json::json!({
+                    "version": env!("CARGO_PKG_VERSION"),
+                    "config": cfg.path,
+                    "accounts": cfg.accounts.len(),
+                    "domains": cfg.domains.len(),
+                }))?
+            );
+        } else {
+            guide::home(&cfg, &Cli::command());
+        }
+        return Ok(());
+    };
+    match cmd {
         Cmd::Account(c) => account(&mut cfg, c, json),
         Cmd::Domain(c) => domain(&mut cfg, c, json),
         Cmd::Groups => {
@@ -429,6 +470,8 @@ fn run(cli: Cli) -> Result<()> {
             }
             if json {
                 println!("{}", serde_json::to_string_pretty(&counts)?);
+            } else if counts.is_empty() {
+                guide::no_domains(&cfg, None);
             } else {
                 let mut rows = vec![vec!["GROUP".into(), "DOMAINS".into()]];
                 rows.extend(
@@ -675,7 +718,13 @@ fn account(cfg: &mut Config, c: AccountCmd, json: bool) -> Result<()> {
             options,
             secrets: refs,
         } => {
-            let spec = providers::spec(&provider)?;
+            let Some(provider) = provider else {
+                bail!(
+                    "pick a provider with --provider, for example `zonectl account add {name} --provider cloudflare`\n\nProviders: {}\n\nRun `zonectl account providers` to see what each one needs.",
+                    providers::names().join(", ")
+                );
+            };
+            let spec = providers::spec(&provider.to_lowercase())?;
             let provider = spec.name.to_string();
             let mut acct = cfg
                 .accounts
@@ -728,15 +777,29 @@ fn account(cfg: &mut Config, c: AccountCmd, json: bool) -> Result<()> {
             }
             cfg.accounts.insert(name.clone(), acct);
             cfg.save()?;
-            println!(
-                "{} saved {name}; try `zonectl account test {name}`",
-                color("32", "✓")
-            );
+            println!("{} saved {name} ({provider})", color(ui::GREEN, "✓"));
+            if !cfg.domains.values().any(|d| d.account == name) {
+                println!();
+                if spec.name == "manual" {
+                    println!("Next, add each domain it looks after:");
+                    println!(
+                        "  {}",
+                        ui::shell(&format!("zonectl domain add example.com --account {name}"))
+                    );
+                } else {
+                    println!("Next, track every domain it can see:");
+                    println!("  {}", ui::shell(&format!("zonectl domain import {name}")));
+                }
+            }
             Ok(())
         }
         AccountCmd::List => {
             if json {
                 println!("{}", serde_json::to_string_pretty(&cfg.accounts)?);
+                return Ok(());
+            }
+            if cfg.accounts.is_empty() {
+                guide::no_accounts();
                 return Ok(());
             }
             let mut rows = vec![vec![
@@ -877,6 +940,10 @@ fn domain(cfg: &mut Config, c: DomainCmd, json: bool) -> Result<()> {
                 println!("{}", serde_json::to_string_pretty(&list.iter().map(|(n, d)| serde_json::json!({ "domain": n, "account": d.account, "group": d.group })).collect::<Vec<_>>())?);
                 return Ok(());
             }
+            if list.is_empty() {
+                guide::no_domains(cfg, group.as_deref());
+                return Ok(());
+            }
             let mut rows = vec![vec![
                 "DOMAIN".into(),
                 "GROUP".into(),
@@ -940,6 +1007,10 @@ fn check_domain(account: &str, acct: &Account, name: &str) -> Result<()> {
 fn find(cfg: &Config, pattern: &str, group: Option<&str>, json: bool) -> Result<()> {
     let needle = pattern.to_lowercase();
     let domains = cfg.domains_in(group);
+    if domains.is_empty() && !json {
+        guide::no_domains(cfg, group);
+        return Ok(());
+    }
     // One provider per account, so a 1Password or keychain prompt happens once, not per domain.
     let mut built: BTreeMap<String, std::result::Result<Box<dyn Provider>, String>> =
         BTreeMap::new();
@@ -1013,16 +1084,23 @@ fn find(cfg: &Config, pattern: &str, group: Option<&str>, json: bool) -> Result<
         );
         return Ok(());
     }
-    let mut rows = vec![vec![
-        "DOMAIN".into(),
-        "NAME".into(),
-        "TYPE".into(),
-        "VALUE".into(),
-    ]];
-    rows.extend(hits.into_iter().map(|(d, n, t, v)| vec![d, n, t, v]));
-    table(&rows);
+    if hits.is_empty() {
+        println!(
+            "Nothing matches \"{pattern}\" in {}.",
+            guide::plural(domains.len() - failed.len(), "domain")
+        );
+    } else {
+        let mut rows = vec![vec![
+            "DOMAIN".into(),
+            "NAME".into(),
+            "TYPE".into(),
+            "VALUE".into(),
+        ]];
+        rows.extend(hits.into_iter().map(|(d, n, t, v)| vec![d, n, t, v]));
+        table(&rows);
+    }
     for (d, e) in failed {
-        eprintln!("{} {d}: {e}", color("33", "skipped"));
+        eprintln!("{} {d}: {e}", ecolor(ui::YELLOW, "skipped"));
     }
     Ok(())
 }

@@ -71,16 +71,37 @@ impl Config {
     }
 
     pub fn account(&self, name: &str) -> Result<&Account> {
-        self.accounts.get(name).with_context(|| format!("no account named \"{name}\"; add one with `zonectl account add {name} --provider ...`"))
+        self.accounts.get(name).with_context(|| {
+            if self.accounts.is_empty() {
+                format!(
+                    "no accounts connected yet; connect one with `zonectl account add {name} --provider <provider>` (see `zonectl account providers`)"
+                )
+            } else {
+                format!(
+                    "no account named \"{name}\"; you have {}. Connect a new one with `zonectl account add {name} --provider <provider>`",
+                    self.accounts.keys().cloned().collect::<Vec<_>>().join(", ")
+                )
+            }
+        })
     }
 
     pub fn domain(&self, name: &str) -> Result<(String, &Domain)> {
         let name = normalize_domain(name);
         match self.domains.get(&name) {
             Some(d) => Ok((name, d)),
-            None => bail!(
-                "{name} isn't tracked yet; add it with `zonectl domain add {name} --account <account>` or `zonectl domain import <account>`"
+            None if self.accounts.is_empty() => bail!(
+                "{name} isn't tracked, and no accounts are connected yet; start with `zonectl account add <name> --provider <provider>`, or run `zonectl` for a walkthrough"
             ),
+            None => {
+                let account = self
+                    .accounts
+                    .keys()
+                    .next()
+                    .map_or("<account>", String::as_str);
+                bail!(
+                    "{name} isn't tracked yet; add it with `zonectl domain add {name} --account {account}` or `zonectl domain import {account}`"
+                )
+            }
         }
     }
 

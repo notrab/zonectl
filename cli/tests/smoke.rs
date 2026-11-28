@@ -564,6 +564,49 @@ fn vercel_passes_team_and_mx_priority() {
 }
 
 #[test]
+fn bare_command_and_empty_lists_guide_a_new_user() {
+    let dir = setup("");
+    let (ok, out) = zonectl(&dir.0, &[], &[]);
+    assert!(
+        ok && out.contains("Get started") && out.contains("zonectl account add"),
+        "{out}"
+    );
+    assert!(!out.contains('\x1b'), "no colour when piped: {out}");
+    for args in [
+        &["account", "list"][..],
+        &["domain", "list"],
+        &["groups"],
+        &["find", "1.2.3.4"],
+    ] {
+        let (ok, out) = zonectl(&dir.0, &[], args);
+        assert!(
+            ok && out.contains("No accounts connected yet"),
+            "{args:?}: {out}"
+        );
+    }
+    let (ok, out) = zonectl(&dir.0, &[], &["domain", "import", "cf"]);
+    assert!(!ok && out.contains("no accounts connected yet"), "{out}");
+    let (ok, out) = zonectl(&dir.0, &[], &["--json"]);
+    let status: Value = serde_json::from_str(&out).unwrap();
+    assert!(
+        ok && status["accounts"] == 0 && status["domains"] == 0,
+        "{out}"
+    );
+
+    let (ok, out) = zonectl(
+        &dir.0,
+        &[],
+        &["account", "add", "reg", "--provider", "123-reg"],
+    );
+    assert!(
+        ok && out.contains("zonectl domain add example.com --account reg"),
+        "{out}"
+    );
+    let (_, out) = zonectl(&dir.0, &[], &[]);
+    assert!(out.contains("no domains tracked yet"), "{out}");
+}
+
+#[test]
 fn registrars_without_an_api_map_to_manual() {
     let dir = setup("");
     let (ok, out) = zonectl(

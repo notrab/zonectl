@@ -128,6 +128,27 @@ const ALIASES: [(&str, &str); 4] = [
     ("aws", "route53"),
 ];
 
+/// The provider names `--provider` lists: every provider plus the aliases
+/// people reach for. `other` still works but is left out of the list.
+pub fn names() -> Vec<&'static str> {
+    SPECS
+        .iter()
+        .map(|s| s.name)
+        .chain(ALIASES.iter().map(|(a, _)| *a).filter(|a| *a != "other"))
+        .collect()
+}
+
+/// `--provider` values, for `account add --help` and typo suggestions.
+pub fn possible_values() -> clap::builder::PossibleValuesParser {
+    let hidden = clap::builder::PossibleValue::new("other").hide(true);
+    clap::builder::PossibleValuesParser::new(
+        names()
+            .into_iter()
+            .map(clap::builder::PossibleValue::new)
+            .chain([hidden]),
+    )
+}
+
 pub fn spec(provider: &str) -> Result<&'static Spec> {
     let provider = ALIASES
         .iter()
