@@ -291,8 +291,8 @@ fn confirm(yes: bool, prompt: &str) -> Result<()> {
     if !std::io::stdin().is_terminal() {
         bail!("not a terminal; pass --yes to apply without confirming");
     }
-    print!("{prompt} [y/N] ");
-    std::io::stdout().flush()?;
+    eprint!("{prompt} [y/N] ");
+    std::io::stderr().flush()?;
     let mut answer = String::new();
     std::io::stdin().read_line(&mut answer)?;
     if !matches!(answer.trim(), "y" | "Y" | "yes") {
@@ -324,7 +324,11 @@ fn change(
         ops.retain(|o| !matches!(o, Op::Update { before, after } if before.same_values(after)));
     }
     if ops.is_empty() {
-        println!("{zone} already matches; nothing to change");
+        if json {
+            println!("[]");
+        } else {
+            println!("{zone} already matches; nothing to change");
+        }
         return Ok(());
     }
     if json {
@@ -349,8 +353,10 @@ fn change(
             if ops.len() == 1 { "" } else { "s" }
         ),
     )?;
-    p.apply(&zone, &ops)?;
-    println!("{} {zone} updated", color("32", "✓"));
+    p.apply(&zone, &ops).with_context(|| {
+        format!("{zone} wasn't fully updated; run the same command again to see what's left")
+    })?;
+    eprintln!("{} {zone} updated", color("32", "✓"));
     Ok(())
 }
 
@@ -692,11 +698,18 @@ fn account(cfg: &mut Config, c: AccountCmd, json: bool) -> Result<()> {
                 if acct.secrets.get(*field).is_some_and(|r| r != "keychain") {
                     continue;
                 }
-                let value = rpassword::prompt_password(format!("{name} {field}: "))?;
-                if value.trim().is_empty() {
-                    bail!("{field} can't be empty");
+                let stored = secrets::exists(&name, field);
+                let hint = if stored {
+                    " (enter to keep the saved one)"
+                } else {
+                    ""
+                };
+                let value = rpassword::prompt_password(format!("{name} {field}{hint}: "))?;
+                match (value.trim().is_empty(), stored) {
+                    (true, true) => {}
+                    (true, false) => bail!("{field} can't be empty"),
+                    (false, _) => secrets::store(&name, field, value.trim())?,
                 }
-                secrets::store(&name, field, value.trim())?;
                 acct.secrets.insert(field.to_string(), "keychain".into());
             }
             cfg.accounts.insert(name.clone(), acct);
@@ -885,22 +898,43 @@ fn domain(cfg: &mut Config, c: DomainCmd, json: bool) -> Result<()> {
 fn find(cfg: &Config, pattern: &str, group: Option<&str>, json: bool) -> Result<()> {
     let needle = pattern.to_lowercase();
     let domains = cfg.domains_in(group);
-    let results: Vec<(String, Result<Vec<RRset>>)> = std::thread::scope(|scope| {
-        let handles: Vec<_> = domains
-            .iter()
-            .map(|(name, _)| {
-                let name = name.clone();
-                scope.spawn(move || {
-                    let found = open(cfg, &name).and_then(|(zone, p)| p.list(&zone));
-                    (name, found)
-                })
+    // One provider per account, so a 1Password or keychain prompt happens once, not per domain.
+    let mut built: BTreeMap<String, std::result::Result<Box<dyn Provider>, String>> =
+        BTreeMap::new();
+    for (_, d) in &domains {
+        if !built.contains_key(&d.account) {
+            let p = cfg
+                .account(&d.account)
+                .and_then(|a| providers::build(&d.account, a))
+                .map_err(|e| format!("{e:#}"));
+            built.insert(d.account.clone(), p);
+        }
+    }
+    // A few at a time: GoDaddy and Namecheap rate-limit hard.
+    let results: Vec<(String, Result<Vec<RRset>>)> = domains
+        .chunks(6)
+        .flat_map(|chunk| {
+            std::thread::scope(|scope| {
+                let handles: Vec<_> = chunk
+                    .iter()
+                    .map(|(name, d)| {
+                        let p = &built[&d.account];
+                        scope.spawn(move || {
+                            let found = match p {
+                                Ok(p) => p.list(name),
+                                Err(e) => Err(anyhow::anyhow!("{e}")),
+                            };
+                            (name.clone(), found)
+                        })
+                    })
+                    .collect();
+                handles
+                    .into_iter()
+                    .map(|h| h.join().expect("lookup thread"))
+                    .collect::<Vec<_>>()
             })
-            .collect();
-        handles
-            .into_iter()
-            .map(|h| h.join().expect("lookup thread"))
-            .collect()
-    });
+        })
+        .collect();
     let mut hits = vec![];
     let mut failed = vec![];
     for (domain, res) in results {

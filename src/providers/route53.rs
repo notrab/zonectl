@@ -200,7 +200,7 @@ pub fn txt_encode(text: &str) -> String {
         .join(" ")
 }
 
-fn txt_decode(v: &str) -> String {
+pub fn txt_decode(v: &str) -> String {
     let mut out = String::new();
     let mut quoted = false;
     let mut chars = v.chars();

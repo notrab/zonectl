@@ -336,8 +336,21 @@ pub fn split_value(rtype: &str, value: &str) -> (Option<u16>, String) {
 pub fn unquote(v: &str) -> String {
     let t = v.trim();
     if t.starts_with('"') && t.ends_with('"') && t.len() >= 2 {
-        t.split('"').skip(1).step_by(2).collect::<Vec<_>>().concat()
+        route53::txt_decode(t)
     } else {
         t.to_string()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn unquote_keeps_escaped_quotes_and_joins_chunks() {
+        assert_eq!(super::unquote(r#""say \"hi\"""#), r#"say "hi""#);
+        assert_eq!(
+            super::unquote(r#""v=DKIM1; k=rsa; " "p=MIIB""#),
+            "v=DKIM1; k=rsa; p=MIIB"
+        );
+        assert_eq!(super::unquote("plain text"), "plain text");
     }
 }

@@ -37,10 +37,14 @@ pub fn default_path() -> PathBuf {
     if let Ok(p) = std::env::var("ZONECTL_CONFIG") {
         return p.into();
     }
-    dirs::config_dir()
-        .unwrap_or_else(|| ".".into())
-        .join("zonectl")
-        .join("config.toml")
+    let base = match std::env::var_os("XDG_CONFIG_HOME") {
+        Some(dir) => PathBuf::from(dir),
+        None if cfg!(windows) => dirs::config_dir().unwrap_or_else(|| ".".into()),
+        None => dirs::home_dir()
+            .unwrap_or_else(|| ".".into())
+            .join(".config"),
+    };
+    base.join("zonectl").join("config.toml")
 }
 
 impl Config {
@@ -60,7 +64,9 @@ impl Config {
         if let Some(dir) = self.path.parent() {
             std::fs::create_dir_all(dir)?;
         }
-        std::fs::write(&self.path, toml::to_string_pretty(self)?)
+        let tmp = self.path.with_extension("toml.tmp");
+        std::fs::write(&tmp, toml::to_string_pretty(self)?)
+            .and_then(|_| std::fs::rename(&tmp, &self.path))
             .with_context(|| format!("couldn't write {}", self.path.display()))
     }
 

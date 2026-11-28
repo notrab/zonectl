@@ -82,7 +82,7 @@ zonectl account add acme-nc --provider namecheap \
 
 ## Config
 
-The config lives at `~/.config/zonectl/config.toml` (or the platform equivalent). Set `--config` or `ZONECTL_CONFIG` to use another file.
+The config lives at `~/.config/zonectl/config.toml` on macOS and Linux (respecting `XDG_CONFIG_HOME`), or `%APPDATA%\zonectl` on Windows. Set `--config` or `ZONECTL_CONFIG` to use another file.
 
 ```toml
 [accounts.cf]

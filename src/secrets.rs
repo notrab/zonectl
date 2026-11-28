@@ -13,6 +13,10 @@ pub fn store(account: &str, field: &str, value: &str) -> Result<()> {
         .context("couldn't save to the OS keychain")
 }
 
+pub fn exists(account: &str, field: &str) -> bool {
+    entry(account, field).is_ok_and(|e| e.get_password().is_ok())
+}
+
 pub fn forget(account: &str, field: &str) {
     if let Ok(e) = entry(account, field) {
         let _ = e.delete_credential();

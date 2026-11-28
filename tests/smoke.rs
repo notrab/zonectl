@@ -536,3 +536,79 @@ fn registrars_without_an_api_map_to_manual() {
         "{out}"
     );
 }
+
+#[test]
+fn find_reads_each_accounts_key_once_and_json_stays_clean() {
+    let (url, _) = serve(|_, path, _| {
+        let ok = |result: Value| {
+            json!({ "success": true, "result": result, "result_info": { "total_pages": 1 } })
+                .to_string()
+        };
+        if path.starts_with("/zones?") {
+            let name = path
+                .split("name=")
+                .nth(1)
+                .unwrap_or("")
+                .split('&')
+                .next()
+                .unwrap_or("")
+                .to_string();
+            return ok(json!([{ "id": name, "name": name }]));
+        }
+        let zone = path.split('/').nth(2).unwrap_or("");
+        ok(json!([{ "id": "r1", "type": "A", "name": zone, "content": "76.76.21.21", "ttl": 1 }]))
+    });
+    let dir = setup(
+        "[accounts.cf]\nprovider = \"cloudflare\"\nsecrets = { token = \"op://Clients/CF/credential\" }\n\n\
+         [domains.\"a.com\"]\naccount = \"cf\"\ngroup = \"client:a\"\n\n\
+         [domains.\"b.com\"]\naccount = \"cf\"\ngroup = \"client:b\"\n\n\
+         [domains.\"c.com\"]\naccount = \"cf\"\ngroup = \"client:c\"\n",
+    );
+    let bin = dir.0.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let op = bin.join("op");
+    std::fs::write(
+        &op,
+        format!(
+            "#!/bin/sh\necho call >> {}\nprintf t0k\n",
+            dir.0.join("op.log").display()
+        ),
+    )
+    .unwrap();
+    #[cfg(unix)]
+    std::fs::set_permissions(&op, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    let env = [
+        ("ZONECTL_CLOUDFLARE_URL", url.as_str()),
+        ("PATH", path.as_str()),
+    ];
+
+    let out = Command::new(env!("CARGO_BIN_EXE_zonectl"))
+        .args(["find", "76.76.21.21", "--group", "client", "--json"])
+        .env("ZONECTL_CONFIG", dir.0.join("config.toml"))
+        .envs(env.iter().copied())
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let found: Value = serde_json::from_slice(&out.stdout).expect("stdout is only JSON");
+    assert_eq!(found["matches"].as_array().unwrap().len(), 3, "{found}");
+    let calls = std::fs::read_to_string(dir.0.join("op.log")).unwrap();
+    assert_eq!(
+        calls.lines().count(),
+        1,
+        "1Password was asked {} times",
+        calls.lines().count()
+    );
+
+    let out = Command::new(env!("CARGO_BIN_EXE_zonectl"))
+        .args(["set", "a.com", "A", "@", "76.76.21.21", "--json"])
+        .env("ZONECTL_CONFIG", dir.0.join("config.toml"))
+        .envs(env.iter().copied())
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "[]");
+}
