@@ -2,8 +2,8 @@ use super::Provider;
 use crate::http::{base, client, send};
 use crate::rrset::{Op, RRset};
 use anyhow::{Result, bail};
-use quick_xml::Reader;
 use quick_xml::events::Event;
+use quick_xml::{Reader, XmlVersion};
 use reqwest::blocking::Client;
 use std::collections::BTreeMap;
 
@@ -23,13 +23,13 @@ pub fn elements(xml: &str, tag: &str) -> Result<Vec<Attrs>> {
     loop {
         match reader.read_event()? {
             Event::Start(e) | Event::Empty(e)
-                if e.local_name().as_ref().eq_ignore_ascii_case(tag.as_bytes()) =>
+                if e.local_name().as_ref().eq_ignore_ascii_case(tag) =>
             {
                 let mut m = Attrs::new();
                 for a in e.attributes().flatten() {
                     m.insert(
-                        String::from_utf8_lossy(a.key.as_ref()).to_lowercase(),
-                        a.unescape_value()?.into_owned(),
+                        a.key.as_ref().to_lowercase(),
+                        a.normalized_value(XmlVersion::Implicit1_0)?.into_owned(),
                     );
                 }
                 out.push(m);

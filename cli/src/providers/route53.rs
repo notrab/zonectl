@@ -2,7 +2,7 @@ use super::Provider;
 use crate::http::{base, client, send};
 use crate::rrset::{Op, RRset, fqdn, host, relative};
 use anyhow::{Result, bail};
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use reqwest::Method;
 use reqwest::blocking::Client;
 use serde::Deserialize;
