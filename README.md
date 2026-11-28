@@ -55,6 +55,8 @@ Run `zonectl account providers` for the same list.
 
 ## Groups
 
+`domain add` checks that the account can see the domain, so a typo fails straight away. For a registrar with no API it checks that the domain exists in public DNS instead. Pass `--no-check` to skip this.
+
 Every domain has a group, `personal` by default. Use `client:<name>` for client work. `--group client` matches every `client:*` group, so `zonectl domain list --group client` and `zonectl find <x> --group client` cover all of them.
 
 ```sh
@@ -121,6 +123,12 @@ values = ["10 mx1.mail.net.", "20 mx2.mail.net."]
 ```
 
 Values use zone-file presentation: `10 host` for MX, `priority weight port target` for SRV, `0 issue "letsencrypt.org"` for CAA, and raw text for TXT. Long TXT values are split for you where the provider needs it. TTLs below a provider's minimum (600 on Porkbun and GoDaddy) are raised to it in the plan.
+
+To catch drift in CI, add `--exit-code` to a dry run. It exits 2 when the live zone doesn't match the file:
+
+```sh
+zonectl apply acme.co.uk -f zones/acme.co.uk.toml --prune --dry-run --exit-code
+```
 
 `apply` changes only the name+type pairs the file lists. `--prune` also deletes records of those types that the file leaves out. `--prune-all` deletes everything the file leaves out. SOA, apex NS and provider-managed records are never touched.
 

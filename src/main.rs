@@ -92,6 +92,12 @@ enum Cmd {
         prune_all: bool,
         #[arg(long)]
         dry_run: bool,
+        #[arg(
+            long,
+            requires = "dry_run",
+            help = "With --dry-run, exit 2 when the domain doesn't match the file"
+        )]
+        exit_code: bool,
         #[arg(long)]
         yes: bool,
     },
@@ -153,6 +159,8 @@ enum DomainCmd {
         account: String,
         #[arg(long, short, default_value = "personal")]
         group: String,
+        #[arg(long, help = "Don't check that the account can see the domain")]
+        no_check: bool,
     },
     #[command(about = "Track every domain an account can see")]
     Import {
@@ -312,7 +320,7 @@ fn change(
     domain: &str,
     json: bool,
     yes: bool,
-    dry_run: bool,
+    dry_run: Option<bool>,
     hints: &[(String, String)],
     edit: impl FnOnce(&[RRset]) -> Result<Vec<Op>>,
 ) -> Result<()> {
@@ -339,7 +347,11 @@ fn change(
     } else {
         print_plan(&zone, &ops);
     }
-    if dry_run {
+    if let Some(exit_code) = dry_run {
+        if exit_code {
+            std::io::stdout().flush()?;
+            std::process::exit(2);
+        }
         return Ok(());
     }
     if !p.writable() {
@@ -467,7 +479,7 @@ fn run(cli: Cli) -> Result<()> {
             &domain,
             json,
             w.yes,
-            false,
+            None,
             &hint(&cfg, &domain, &rtype, &name)?,
             |existing| {
                 let zone = cfg.domain(&domain)?.0;
@@ -492,7 +504,7 @@ fn run(cli: Cli) -> Result<()> {
             &domain,
             json,
             w.yes,
-            false,
+            None,
             &hint(&cfg, &domain, &rtype, &name)?,
             |existing| {
                 let zone = cfg.domain(&domain)?.0;
@@ -525,7 +537,7 @@ fn run(cli: Cli) -> Result<()> {
             &domain,
             json,
             yes,
-            false,
+            None,
             &hint(&cfg, &domain, &rtype, &name)?,
             |existing| {
                 let zone = cfg.domain(&domain)?.0;
@@ -579,6 +591,7 @@ fn run(cli: Cli) -> Result<()> {
             prune,
             prune_all,
             dry_run,
+            exit_code,
             yes,
         } => {
             let text = std::fs::read_to_string(&file)
@@ -596,6 +609,7 @@ fn run(cli: Cli) -> Result<()> {
                 prune_all,
             };
             let hints: Vec<_> = wanted.iter().map(RRset::key).collect();
+            let dry_run = dry_run.then_some(exit_code);
             change(&cfg, &domain, json, yes, dry_run, &hints, |existing| {
                 plan(existing, &wanted, &opts)
             })
@@ -820,9 +834,13 @@ fn domain(cfg: &mut Config, c: DomainCmd, json: bool) -> Result<()> {
             domain,
             account,
             group,
+            no_check,
         } => {
-            cfg.account(&account)?;
             let name = normalize_domain(&domain);
+            let acct = cfg.account(&account)?;
+            if !no_check {
+                check_domain(&account, acct, &name)?;
+            }
             cfg.domains.insert(
                 name.clone(),
                 Domain {
@@ -893,6 +911,30 @@ fn domain(cfg: &mut Config, c: DomainCmd, json: bool) -> Result<()> {
             Ok(())
         }
     }
+}
+
+fn check_domain(account: &str, acct: &Account, name: &str) -> Result<()> {
+    let p = providers::build(account, acct)?;
+    if !p.writable() {
+        if doh::lookup(name, "NS")?.0 == 3 {
+            bail!("{name} doesn't exist in public DNS; check the spelling, or pass --no-check");
+        }
+        return Ok(());
+    }
+    let zones = p.zones()?;
+    if zones.iter().any(|z| z == name) {
+        return Ok(());
+    }
+    let shown: Vec<&str> = zones.iter().take(5).map(String::as_str).collect();
+    let more = zones.len().saturating_sub(shown.len());
+    bail!(
+        "{account} can't see {name}{}; pass --no-check to add it anyway",
+        match (shown.is_empty(), more) {
+            (true, _) => " (it has no domains)".to_string(),
+            (false, 0) => format!(" (it has {})", shown.join(", ")),
+            (false, n) => format!(" (it has {} and {n} more)", shown.join(", ")),
+        }
+    )
 }
 
 fn find(cfg: &Config, pattern: &str, group: Option<&str>, json: bool) -> Result<()> {

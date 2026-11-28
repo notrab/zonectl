@@ -218,6 +218,48 @@ fn cloudflare_set_add_rm_round_trip() {
         ok && out.contains("example.com") && out.contains("client:acme"),
         "{out}"
     );
+
+    let (ok, out) = zonectl(
+        &dir.0,
+        &env,
+        &["domain", "add", "typo.com", "--account", "cf"],
+    );
+    assert!(
+        !ok && out.contains("cf can't see typo.com (it has example.com)"),
+        "{out}"
+    );
+    let (ok, out) = zonectl(
+        &dir.0,
+        &env,
+        &["domain", "add", "typo.com", "--account", "cf", "--no-check"],
+    );
+    assert!(ok, "{out}");
+
+    let exit = |values: &str| {
+        let file = dir.0.join("check.toml");
+        std::fs::write(
+            &file,
+            format!("[[record]]\nname = \"@\"\ntype = \"A\"\nvalues = {values}\n"),
+        )
+        .unwrap();
+        Command::new(env!("CARGO_BIN_EXE_zonectl"))
+            .args([
+                "apply",
+                "example.com",
+                "-f",
+                file.to_str().unwrap(),
+                "--dry-run",
+                "--exit-code",
+            ])
+            .env("ZONECTL_CONFIG", dir.0.join("config.toml"))
+            .envs(env.iter().copied())
+            .output()
+            .unwrap()
+            .status
+            .code()
+    };
+    assert_eq!(exit(r#"["2.2.2.2", "3.3.3.3"]"#), Some(0), "matching zone");
+    assert_eq!(exit(r#"["9.9.9.9"]"#), Some(2), "drifted zone");
 }
 
 #[test]
