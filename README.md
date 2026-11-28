@@ -1,3 +1,5 @@
+![zonectl: one command line for the DNS of every domain you look after](.github/cover.png)
+
 # zonectl
 
 One CLI for the DNS of every domain you look after, wherever it's registered. Your own domains and client domains you can't move sit side by side, grouped so you can tell them apart.
