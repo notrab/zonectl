@@ -383,3 +383,84 @@ fn apply_prunes_only_listed_types_and_manual_refuses_writes() {
         "{out}"
     );
 }
+
+fn requests_for(
+    provider: &str,
+    account_extra: &str,
+    handler: impl Fn(&str, &str, &str) -> String + Send + 'static,
+    commands: &[&[&str]],
+) -> Vec<(String, String, String)> {
+    let (url, log) = serve(handler);
+    let dir = setup(&format!(
+        "[accounts.p]\nprovider = \"{provider}\"\n{account_extra}\n[domains.\"example.com\"]\naccount = \"p\"\n"
+    ));
+    let url_var = format!("ZONECTL_{}_URL", provider.to_uppercase());
+    let env = [(url_var.as_str(), url.as_str()), ("ZONECTL_P_TOKEN", "t")];
+    for args in commands {
+        let (ok, out) = zonectl(&dir.0, &env, args);
+        assert!(ok, "{provider} {args:?}: {out}");
+    }
+    log.lock().unwrap().clone()
+}
+
+const SET_AND_ADD: &[&[&str]] = &[
+    &["set", "example.com", "A", "@", "2.2.2.2", "--yes"],
+    &["add", "example.com", "MX", "@", "10 mx.example.net", "--yes"],
+];
+
+fn body_of<'a>(log: &'a [(String, String, String)], method: &str) -> &'a str {
+    &log.iter().find(|(m, _, _)| m == method).unwrap_or_else(|| panic!("no {method} in {log:?}")).2
+}
+
+#[test]
+fn digitalocean_writes_dotted_targets_and_priorities() {
+    let log = requests_for("digitalocean", "", |method, _, _| match method {
+        "GET" => json!({ "domain_records": [
+            { "id": 7, "type": "A", "name": "@", "data": "1.1.1.1", "ttl": 1800 },
+            { "id": 8, "type": "NS", "name": "@", "data": "ns1.digitalocean.com", "ttl": 1800 },
+        ], "links": {} }).to_string(),
+        _ => json!({ "domain_record": {} }).to_string(),
+    }, SET_AND_ADD);
+    let put: Value = serde_json::from_str(body_of(&log, "PUT")).unwrap();
+    assert_eq!((put["name"].as_str(), put["data"].as_str()), (Some("@"), Some("2.2.2.2")));
+    let post: Value = serde_json::from_str(body_of(&log, "POST")).unwrap();
+    assert_eq!((post["data"].as_str(), post["priority"].as_u64()), (Some("mx.example.net."), Some(10)));
+}
+
+#[test]
+fn dnsimple_uses_the_account_from_whoami() {
+    let log = requests_for("dnsimple", "", |method, path, _| match (method, path) {
+        ("GET", p) if p.starts_with("/whoami") => json!({ "data": { "account": { "id": 42 } } }).to_string(),
+        ("GET", _) => json!({ "data": [
+            { "id": 1, "type": "A", "name": "", "content": "1.1.1.1", "ttl": 3600 },
+            { "id": 2, "type": "SOA", "name": "", "content": "ns1.dnsimple.com", "ttl": 3600, "system_record": true },
+        ], "pagination": { "total_pages": 1 } }).to_string(),
+        _ => json!({ "data": {} }).to_string(),
+    }, SET_AND_ADD);
+    assert!(log.iter().any(|(m, p, _)| m == "PATCH" && p == "/42/zones/example.com/records/1"), "{log:?}");
+    let post: Value = serde_json::from_str(body_of(&log, "POST")).unwrap();
+    assert_eq!((post["name"].as_str(), post["content"].as_str(), post["priority"].as_u64()), (Some(""), Some("mx.example.net"), Some(10)));
+}
+
+#[test]
+fn vercel_passes_team_and_mx_priority() {
+    let log = requests_for("vercel", "options = { team_id = \"team_1\" }\n", |method, _, _| match method {
+        "GET" => json!({ "records": [
+            { "id": "rec_a", "type": "A", "name": "", "value": "1.1.1.1", "ttl": 60 },
+        ], "pagination": { "next": null } }).to_string(),
+        _ => json!({ "uid": "rec_new" }).to_string(),
+    }, SET_AND_ADD);
+    assert!(log.iter().all(|(_, p, _)| p.contains("teamId=team_1")), "{log:?}");
+    assert!(log.iter().any(|(m, p, _)| m == "PATCH" && p.starts_with("/v1/domains/records/rec_a")), "{log:?}");
+    let post: Value = serde_json::from_str(body_of(&log, "POST")).unwrap();
+    assert_eq!((post["value"].as_str(), post["mxPriority"].as_u64()), (Some("mx.example.net"), Some(10)));
+}
+
+#[test]
+fn registrars_without_an_api_map_to_manual() {
+    let dir = setup("");
+    let (ok, out) = zonectl(&dir.0, &[], &["account", "add", "client-reg", "--provider", "123-reg"]);
+    assert!(ok, "{out}");
+    let (_, out) = zonectl(&dir.0, &[], &["account", "list"]);
+    assert!(out.contains("client-reg") && out.contains("manual"), "{out}");
+}

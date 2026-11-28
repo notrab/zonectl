@@ -313,10 +313,11 @@ fn change(
     json: bool,
     yes: bool,
     dry_run: bool,
+    hints: &[(String, String)],
     edit: impl FnOnce(&[RRset]) -> Result<Vec<Op>>,
 ) -> Result<()> {
     let (zone, p) = open(cfg, domain)?;
-    let existing = p.list(&zone)?;
+    let existing = p.list_for(&zone, hints)?;
     let ops = clamp(edit(&existing)?, p.min_ttl());
     if ops.is_empty() {
         println!("{zone} already matches; nothing to change");
@@ -347,6 +348,11 @@ fn change(
     p.apply(&zone, &ops)?;
     println!("{} {zone} updated", color("32", "✓"));
     Ok(())
+}
+
+fn hint(cfg: &Config, domain: &str, rtype: &str, name: &str) -> Result<Vec<(String, String)>> {
+    let zone = cfg.domain(domain)?.0;
+    Ok(vec![(relative(name, &zone), rtype.to_uppercase())])
 }
 
 fn clamp(ops: Vec<Op>, min: u32) -> Vec<Op> {
@@ -419,8 +425,12 @@ fn run(cli: Cli) -> Result<()> {
         } => {
             let (zone, p) = open(&cfg, &domain)?;
             let name = name.map(|n| relative(&n, &zone));
+            let hints: Vec<_> = name
+                .iter()
+                .map(|n| (n.clone(), rtype.as_deref().unwrap_or("*").to_uppercase()))
+                .collect();
             let sets: Vec<RRset> = p
-                .list(&zone)?
+                .list_for(&zone, &hints)?
                 .into_iter()
                 .filter(|s| {
                     rtype
@@ -442,93 +452,117 @@ fn run(cli: Cli) -> Result<()> {
             name,
             values,
             w,
-        } => change(&cfg, &domain, json, w.yes, false, |existing| {
-            let zone = cfg.domain(&domain)?.0;
-            plan(
-                existing,
-                &[desired(&zone, &rtype, &name, w.ttl, values)],
-                &PlanOptions {
-                    prune: false,
-                    prune_all: false,
-                },
-            )
-        }),
+        } => change(
+            &cfg,
+            &domain,
+            json,
+            w.yes,
+            false,
+            &hint(&cfg, &domain, &rtype, &name)?,
+            |existing| {
+                let zone = cfg.domain(&domain)?.0;
+                plan(
+                    existing,
+                    &[desired(&zone, &rtype, &name, w.ttl, values)],
+                    &PlanOptions {
+                        prune: false,
+                        prune_all: false,
+                    },
+                )
+            },
+        ),
         Cmd::Add {
             domain,
             rtype,
             name,
             value,
             w,
-        } => change(&cfg, &domain, json, w.yes, false, |existing| {
-            let zone = cfg.domain(&domain)?.0;
-            let mut d = desired(&zone, &rtype, &name, w.ttl, vec![]);
-            let mut values = existing
-                .iter()
-                .find(|s| s.key() == d.key())
-                .map(|s| s.values.clone())
-                .unwrap_or_default();
-            values.push(value);
-            d.values = values;
-            plan(
-                existing,
-                &[d],
-                &PlanOptions {
-                    prune: false,
-                    prune_all: false,
-                },
-            )
-        }),
+        } => change(
+            &cfg,
+            &domain,
+            json,
+            w.yes,
+            false,
+            &hint(&cfg, &domain, &rtype, &name)?,
+            |existing| {
+                let zone = cfg.domain(&domain)?.0;
+                let mut d = desired(&zone, &rtype, &name, w.ttl, vec![]);
+                let mut values = existing
+                    .iter()
+                    .find(|s| s.key() == d.key())
+                    .map(|s| s.values.clone())
+                    .unwrap_or_default();
+                values.push(value);
+                d.values = values;
+                plan(
+                    existing,
+                    &[d],
+                    &PlanOptions {
+                        prune: false,
+                        prune_all: false,
+                    },
+                )
+            },
+        ),
         Cmd::Rm {
             domain,
             rtype,
             name,
             value,
             yes,
-        } => change(&cfg, &domain, json, yes, false, |existing| {
-            let zone = cfg.domain(&domain)?.0;
-            let key = desired(&zone, &rtype, &name, None, vec![]).key();
-            let Some(current) = existing.iter().find(|s| s.key() == key) else {
-                bail!("{} {} doesn't exist on {zone}", key.0, key.1)
-            };
-            if current.is_system() {
-                bail!(
-                    "{} {} is managed by the provider and can't be changed here",
-                    key.0,
-                    key.1
-                );
-            }
-            let rest: Vec<String> = match &value {
-                None => vec![],
-                Some(v) => {
-                    let c = canonical(&key.1, v);
-                    if !current.values.iter().any(|x| canonical(&key.1, x) == c) {
-                        bail!(
-                            "{} {} has no value {v}; it has {}",
-                            key.0,
-                            key.1,
-                            current.values.join(", ")
-                        );
-                    }
-                    current
-                        .values
-                        .iter()
-                        .filter(|x| canonical(&key.1, x) != c)
-                        .cloned()
-                        .collect()
+        } => change(
+            &cfg,
+            &domain,
+            json,
+            yes,
+            false,
+            &hint(&cfg, &domain, &rtype, &name)?,
+            |existing| {
+                let zone = cfg.domain(&domain)?.0;
+                let key = desired(&zone, &rtype, &name, None, vec![]).key();
+                let Some(current) = existing.iter().find(|s| s.key() == key) else {
+                    bail!("{} {} doesn't exist on {zone}", key.0, key.1)
+                };
+                if current.is_system() {
+                    bail!(
+                        "{} {} is managed by the provider and can't be changed here",
+                        key.0,
+                        key.1
+                    );
                 }
-            };
-            Ok(if rest.is_empty() {
-                vec![Op::Delete(current.clone())]
-            } else {
-                vec![Op::Update {
-                    before: current.clone(),
-                    after: RRset {
-                        values: rest,
-                        ..current.clone()
-                    },
-                }]
-            })
-        }),
+                let rest: Vec<String> = match &value {
+                    None => vec![],
+                    Some(v) => {
+                        let c = canonical(&key.1, v);
+                        if !current.values.iter().any(|x| canonical(&key.1, x) == c) {
+                            bail!(
+                                "{} {} has no value {v}; it has {}",
+                                key.0,
+                                key.1,
+                                current.values.join(", ")
+                            );
+                        }
+                        current
+                            .values
+                            .iter()
+                            .filter(|x| canonical(&key.1, x) != c)
+                            .cloned()
+                            .collect()
+                    }
+                };
+                Ok(if rest.is_empty() {
+                    vec![Op::Delete(current.clone())]
+                } else {
+                    vec![Op::Update {
+                        before: current.clone(),
+                        after: RRset {
+                            values: rest,
+                            ..current.clone()
+                        },
+                    }]
+                })
+            },
+        ),
         Cmd::Apply {
             domain,
             file,
@@ -551,7 +585,8 @@ fn run(cli: Cli) -> Result<()> {
                 prune: prune || prune_all,
                 prune_all,
             };
-            change(&cfg, &domain, json, yes, dry_run, |existing| {
+            let hints: Vec<_> = wanted.iter().map(RRset::key).collect();
+            change(&cfg, &domain, json, yes, dry_run, &hints, |existing| {
                 plan(existing, &wanted, &opts)
             })
         }
@@ -617,6 +652,7 @@ fn account(cfg: &mut Config, c: AccountCmd, json: bool) -> Result<()> {
             secrets: refs,
         } => {
             let spec = providers::spec(&provider)?;
+            let provider = spec.name.to_string();
             let mut acct = cfg
                 .accounts
                 .get(&name)

@@ -28,7 +28,28 @@ Every write shows a plan first and asks before applying. Pass `--yes` in scripts
 | `godaddy` | `api_key`, `api_secret` | GoDaddy only gives API access to larger accounts. A, AAAA, CNAME, MX, TXT, NS |
 | `route53` | `access_key_id`, `secret_access_key` | Public zones. Alias and routing-policy records show as managed. `AWS_SESSION_TOKEN` is used if set |
 | `ionos` | `api_key` | Written as `prefix.secret` |
-| `manual` | nothing | For registrars with no DNS API (123-reg, Fasthosts). Reads common records from public DNS. Writes print the change for you to make in the dashboard |
+| `dnsimple` | `token` | Account token. A user token also needs `--option account_id=...` |
+| `vercel` | `token` | Add `--option team_id=...` for team domains |
+| `digitalocean` | `token` | Minimum TTL 30 |
+| `manual` | nothing | Any registrar with no DNS API. `--provider 123-reg`, `fasthosts` and `other` all map here. Reads public DNS, and writes print the change for you to make in the dashboard |
+
+### Registrars without an API
+
+123-reg, Fasthosts and plenty of others have no DNS API, so zonectl can't write to them. It still tracks those domains alongside the rest:
+
+```sh
+zonectl account add client-reg --provider 123-reg
+zonectl domain add quill.co --account client-reg --group client:quill
+zonectl set quill.co A @ 203.0.113.10
+# quill.co
+#   ~ @ A
+#       - 198.51.100.9
+#       + 203.0.113.10
+# error: quill.co uses a registrar without a DNS API; make the change above in its dashboard,
+#        then run this command again: it says "already matches" once the change is live
+```
+
+`records`, `find` and `export` read what public DNS currently serves for the usual names, plus any name you ask about.
 
 Run `zonectl account providers` for the same list.
 

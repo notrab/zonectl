@@ -1,11 +1,14 @@
 mod bunny;
 mod cloudflare;
+mod digitalocean;
+mod dnsimple;
 mod godaddy;
 mod ionos;
 mod manual;
 mod namecheap;
 mod porkbun;
 pub mod route53;
+mod vercel;
 
 use crate::config::Account;
 use crate::rrset::{Op, RRset, canonical};
@@ -16,6 +19,9 @@ use std::collections::BTreeMap;
 pub trait Provider: Send + Sync {
     fn zones(&self) -> Result<Vec<String>>;
     fn list(&self, zone: &str) -> Result<Vec<RRset>>;
+    fn list_for(&self, zone: &str, _hints: &[(String, String)]) -> Result<Vec<RRset>> {
+        self.list(zone)
+    }
     fn apply(&self, zone: &str, ops: &[Op]) -> Result<()>;
     fn writable(&self) -> bool {
         true
@@ -90,14 +96,43 @@ pub const SPECS: &[Spec] = &[
         note: "Key from developer.hosting.ionos.com, written as prefix.secret",
     },
     Spec {
+        name: "dnsimple",
+        secrets: &["token"],
+        options: &[],
+        note: "Account API token from dnsimple.com > Account > Automation (user tokens also need --option account_id=...)",
+    },
+    Spec {
+        name: "vercel",
+        secrets: &["token"],
+        options: &[],
+        note: "Token from vercel.com/account/tokens; add --option team_id=... for team domains",
+    },
+    Spec {
+        name: "digitalocean",
+        secrets: &["token"],
+        options: &[],
+        note: "Personal access token with domain read and write scopes",
+    },
+    Spec {
         name: "manual",
         secrets: &[],
         options: &[],
-        note: "Read-only, for registrars without a DNS API (123-reg, Fasthosts). Records come from public DNS",
+        note: "Any registrar without a DNS API (123-reg, Fasthosts, ...). Reads public DNS; writes print what to change in the dashboard",
     },
 ];
 
+const ALIASES: [(&str, &str); 4] = [
+    ("123-reg", "manual"),
+    ("fasthosts", "manual"),
+    ("other", "manual"),
+    ("aws", "route53"),
+];
+
 pub fn spec(provider: &str) -> Result<&'static Spec> {
+    let provider = ALIASES
+        .iter()
+        .find(|(a, _)| *a == provider)
+        .map_or(provider, |(_, p)| p);
     match SPECS.iter().find(|s| s.name == provider) {
         Some(s) => Ok(s),
         None => bail!(
@@ -136,6 +171,15 @@ pub fn build(account_name: &str, account: &Account) -> Result<Box<dyn Provider>>
             take("secret_key"),
         ))),
         "ionos" => Box::new(PerRecord(ionos::Ionos::new(take("api_key")))),
+        "dnsimple" => Box::new(PerRecord(dnsimple::Dnsimple::new(
+            take("token"),
+            account.options.get("account_id").cloned(),
+        ))),
+        "vercel" => Box::new(PerRecord(vercel::Vercel::new(
+            take("token"),
+            account.options.get("team_id").cloned(),
+        ))),
+        "digitalocean" => Box::new(PerRecord(digitalocean::DigitalOcean::new(take("token")))),
         "namecheap" => Box::new(namecheap::Namecheap::new(
             opt("username")?,
             take("api_key"),
