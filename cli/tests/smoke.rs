@@ -122,6 +122,29 @@ fn cloudflare_set_add_rm_round_trip() {
     let (ok, out) = zonectl(
         &dir.0,
         &env,
+        &["records", "example.com", "--name", "nope", "--type", "txt"],
+    );
+    assert!(
+        ok && out.contains("No TXT records at nope.example.com.")
+            && out.contains("zonectl lookup nope.example.com TXT")
+            && !out.contains("NAME"),
+        "{out}"
+    );
+    let (ok, out) = zonectl(&dir.0, &env, &["records", "example.com", "-t", "MX"]);
+    assert!(
+        ok && out.contains("example.com has no MX records."),
+        "{out}"
+    );
+    let (_, out) = zonectl(
+        &dir.0,
+        &env,
+        &["records", "example.com", "-n", "nope", "--json"],
+    );
+    assert_eq!(out.trim(), "[]");
+
+    let (ok, out) = zonectl(
+        &dir.0,
+        &env,
         &[
             "set",
             "example.com",

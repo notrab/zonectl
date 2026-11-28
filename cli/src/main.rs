@@ -78,9 +78,15 @@ enum Cmd {
     #[command(about = "Show a domain's records")]
     Records {
         domain: String,
-        #[arg(long = "type", short)]
+        #[arg(
+            long = "type",
+            short = 't',
+            short_alias = 'r',
+            value_name = "TYPE",
+            help = "Only records of this type, e.g. MX"
+        )]
         rtype: Option<String>,
-        #[arg(long, short)]
+        #[arg(long, short, help = "Only records at this name, e.g. www or @")]
         name: Option<String>,
     },
     #[command(about = "Replace the values of one name+type")]
@@ -257,6 +263,47 @@ fn print_sets(sets: &[RRset]) {
         }
     }
     table(&rows);
+}
+
+/// What `records` prints when nothing matches, naming exactly what was asked for.
+/// `listed` is false for registrars without an API, which only check common names.
+fn no_records(zone: &str, name: Option<&str>, rtype: Option<&str>, listed: bool) {
+    let rtype = rtype.map(str::to_uppercase);
+    let kind = rtype
+        .as_deref()
+        .map_or("records".into(), |t| format!("{t} records"));
+    match name {
+        Some(n) => {
+            let fqdn = if n == "@" {
+                zone.to_string()
+            } else {
+                format!("{n}.{zone}")
+            };
+            println!("No {kind} at {fqdn}.");
+            println!(
+                "  {}",
+                color(
+                    ui::DIM,
+                    &format!(
+                        "To see what public DNS serves: zonectl lookup {fqdn} {}",
+                        rtype.as_deref().unwrap_or("A")
+                    )
+                )
+            );
+        }
+        None => {
+            println!("{zone} has no {kind}.");
+            if !listed {
+                println!(
+                    "  {}",
+                    color(
+                        ui::DIM,
+                        "Its registrar has no DNS API, so only common names are checked; ask about another with --name"
+                    )
+                );
+            }
+        }
+    }
 }
 
 fn print_plan(domain: &str, ops: &[Op]) {
@@ -506,6 +553,8 @@ fn run(cli: Cli) -> Result<()> {
                 .collect();
             if json {
                 println!("{}", serde_json::to_string_pretty(&sets)?);
+            } else if sets.is_empty() {
+                no_records(&zone, name.as_deref(), rtype.as_deref(), p.writable());
             } else {
                 print_sets(&sets);
             }
