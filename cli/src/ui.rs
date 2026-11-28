@@ -52,3 +52,19 @@ pub fn heading(s: &str) -> String {
 pub fn shell(cmd: &str) -> String {
     format!("{} {}", color(DIM, "$"), color(CMD, cmd))
 }
+
+/// Print rows as aligned columns; the first row is a dimmed header.
+pub fn table(rows: &[Vec<String>]) {
+    let widths: Vec<usize> = (0..rows.first().map_or(0, Vec::len))
+        .map(|i| rows.iter().map(|r| r[i].chars().count()).max().unwrap_or(0))
+        .collect();
+    for (n, r) in rows.iter().enumerate() {
+        let line: Vec<String> = r
+            .iter()
+            .zip(&widths)
+            .map(|(c, w)| format!("{c:<w$}"))
+            .collect();
+        let line = line.join("  ").trim_end().to_string();
+        println!("{}", if n == 0 { color("2", &line) } else { line });
+    }
+}

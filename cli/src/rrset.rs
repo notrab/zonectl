@@ -102,7 +102,8 @@ pub fn canonical(rtype: &str, v: &str) -> String {
     }
 }
 
-const TYPES: [&str; 14] = [
+/// Every record type zonectl writes.
+pub const TYPES: [&str; 14] = [
     "A", "AAAA", "ALIAS", "CAA", "CNAME", "HTTPS", "MX", "NS", "PTR", "SRV", "SSHFP", "SVCB",
     "TLSA", "TXT",
 ];
@@ -116,19 +117,7 @@ pub fn validate(set: &RRset) -> Result<()> {
             TYPES.join(", ")
         );
     }
-    if n != "@" {
-        for (i, label) in n.split('.').enumerate() {
-            let ok = (label == "*" && i == 0)
-                || (!label.is_empty()
-                    && label.len() <= 63
-                    && label
-                        .chars()
-                        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'));
-            if !ok {
-                bail!("\"{n}\" isn't a valid name (bad label \"{label}\")");
-            }
-        }
-    }
+    check_name(n)?;
     if set.values.is_empty() {
         bail!("{} {} needs at least one value", n, set.rtype);
     }
@@ -139,33 +128,63 @@ pub fn validate(set: &RRset) -> Result<()> {
         bail!("{n} can only have one CNAME value");
     }
     for v in &set.values {
-        let parts: Vec<&str> = v.split_whitespace().collect();
-        let fine = match set.rtype.as_str() {
-            "A" => v.trim().parse::<Ipv4Addr>().is_ok(),
-            "AAAA" => v.trim().parse::<Ipv6Addr>().is_ok(),
-            "MX" => parts.len() == 2 && parts[0].parse::<u16>().is_ok(),
-            "SRV" => parts.len() == 4 && parts[..3].iter().all(|p| p.parse::<u16>().is_ok()),
-            "CAA" => parts.len() >= 3 && parts[0].parse::<u8>().is_ok(),
-            _ => !v.is_empty(),
-        };
-        if !fine {
-            bail!(
-                "\"{v}\" isn't a valid {} value{}",
-                set.rtype,
-                hint(&set.rtype)
-            );
+        check_value(&set.rtype, v)?;
+    }
+    Ok(())
+}
+
+/// A record name relative to its zone: `@`, `www`, `_dmarc` or `*.sites`.
+pub fn check_name(n: &str) -> Result<()> {
+    if n == "@" {
+        return Ok(());
+    }
+    for (i, label) in n.split('.').enumerate() {
+        let ok = (label == "*" && i == 0)
+            || (!label.is_empty()
+                && label.len() <= 63
+                && label
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'));
+        if !ok {
+            bail!("\"{n}\" isn't a valid name (bad label \"{label}\")");
         }
     }
     Ok(())
 }
 
-fn hint(rtype: &str) -> &'static str {
-    match rtype {
-        "MX" => " (expected \"10 mail.example.com\")",
-        "SRV" => " (expected \"priority weight port target\")",
-        "CAA" => " (expected 0 issue \"letsencrypt.org\")",
-        _ => "",
+/// One value in zone-file presentation for `rtype`, e.g. `10 mail.example.com` for MX.
+pub fn check_value(rtype: &str, v: &str) -> Result<()> {
+    let parts: Vec<&str> = v.split_whitespace().collect();
+    let fine = match rtype {
+        "A" => v.trim().parse::<Ipv4Addr>().is_ok(),
+        "AAAA" => v.trim().parse::<Ipv6Addr>().is_ok(),
+        "MX" => parts.len() == 2 && parts[0].parse::<u16>().is_ok(),
+        "SRV" => parts.len() == 4 && parts[..3].iter().all(|p| p.parse::<u16>().is_ok()),
+        "CAA" => parts.len() >= 3 && parts[0].parse::<u8>().is_ok(),
+        _ => !v.is_empty(),
+    };
+    if !fine {
+        let hint = example(rtype)
+            .map(|e| format!(" (e.g. {e})"))
+            .unwrap_or_default();
+        bail!("\"{v}\" isn't a valid {rtype} value{hint}");
     }
+    Ok(())
+}
+
+/// A sample value for `rtype`, for error hints and prompt placeholders.
+pub fn example(rtype: &str) -> Option<&'static str> {
+    Some(match rtype {
+        "A" => "203.0.113.10",
+        "AAAA" => "2001:db8::10",
+        "CNAME" | "ALIAS" => "target.example.net",
+        "MX" => "10 mail.example.com",
+        "TXT" => "v=spf1 include:example.net -all",
+        "SRV" => "10 5 443 target.example.net",
+        "CAA" => "0 issue \"letsencrypt.org\"",
+        "NS" => "ns1.example.net",
+        _ => return None,
+    })
 }
 
 #[derive(Debug, Clone, PartialEq)]

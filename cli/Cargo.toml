@@ -12,6 +12,7 @@ categories = ["command-line-utilities", "network-programming"]
 [dependencies]
 anyhow = "1"
 clap = { version = "4", features = ["derive", "env"] }
+cliclack = "0.5.7"
 dirs = "5"
 hex = "0.4"
 hmac = "0.12"

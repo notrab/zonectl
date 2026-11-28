@@ -630,6 +630,41 @@ fn bare_command_and_empty_lists_guide_a_new_user() {
 }
 
 #[test]
+fn missing_arguments_fail_fast_without_a_terminal() {
+    let dir = setup(
+        "[accounts.reg]\nprovider = \"manual\"\n\n[domains.\"example.com\"]\naccount = \"reg\"\n",
+    );
+    for (args, what) in [
+        (&["records"][..], "missing a domain"),
+        (&["set", "example.com"], "missing a record type"),
+        (&["add", "example.com", "A"], "missing a record name"),
+        (&["rm", "example.com"], "missing a record (TYPE and NAME)"),
+        (&["domain", "add", "x.com"], "missing --account"),
+        (&["domain", "move", "example.com"], "missing --group"),
+        (&["find"], "missing something to search for"),
+        (&["account", "remove"], "missing an account name"),
+    ] {
+        let (ok, out) = zonectl(&dir.0, &[], args);
+        assert!(
+            !ok && out.contains(what) && out.contains("run this in a terminal"),
+            "{args:?}: {out}"
+        );
+    }
+    let (ok, out) = zonectl(&dir.0, &[], &["account", "add"]);
+    assert!(
+        !ok && out.contains("pick a provider with --provider"),
+        "{out}"
+    );
+    for v in ["1", "yes", "true"] {
+        let (ok, out) = zonectl(&dir.0, &[("ZONECTL_NO_INPUT", v)], &["records"]);
+        assert!(
+            !ok && out.contains("missing a domain"),
+            "ZONECTL_NO_INPUT={v}: {out}"
+        );
+    }
+}
+
+#[test]
 fn registrars_without_an_api_map_to_manual() {
     let dir = setup("");
     let (ok, out) = zonectl(

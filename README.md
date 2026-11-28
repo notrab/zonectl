@@ -17,6 +17,10 @@ zonectl lookup www.acme.co.uk CNAME                    # what public DNS sees ri
 
 Every write shows a plan first and asks before applying. Pass `--yes` in scripts. Add `--json` to any command for machine-readable output.
 
+Leave out an argument and zonectl asks for it. `zonectl account add` on its own walks you through picking a provider, entering the key and choosing which of its domains to track. `zonectl records` and `zonectl set` let you pick the domain, type and name, checking values as you type, and `zonectl rm` offers the domain's existing records to choose from. Press Esc to cancel.
+
+Prompts only appear when you're at a terminal. In scripts, pipes and CI (where `CI` is set), or with `--no-input` or `ZONECTL_NO_INPUT=1`, a missing argument is an error that says what to pass.
+
 ## Install
 
 ```sh

@@ -73,7 +73,7 @@ pub fn home(cfg: &Config, cli: &clap::Command) {
         color(CMD, "zonectl --help")
     );
     println!(
-        "Add {} to any command for output you can script.",
+        "Leave out an argument and zonectl asks for it. Add {} for output you can script.",
         color(CMD, "--json")
     );
 }
@@ -87,23 +87,18 @@ fn get_started() {
     println!("{}", heading("Get started"));
     step(
         1,
-        "See which DNS hosts and registrars zonectl works with",
-        "zonectl account providers",
+        "Connect an account. zonectl walks you through it and keeps keys in your keychain",
+        "zonectl account add",
     );
     step(
         2,
-        "Connect one. Keys go to your keychain, never the config file",
-        "zonectl account add cf --provider cloudflare",
+        "Pick a domain and look at its records",
+        "zonectl records",
     );
     step(
         3,
-        "Track every domain that account can see",
-        "zonectl domain import cf",
-    );
-    step(
-        4,
-        "Look at a domain's records",
-        "zonectl records example.com",
+        "Change a record. You see the plan before anything is written",
+        "zonectl set",
     );
     println!();
 }
@@ -169,11 +164,8 @@ fn summary(cfg: &Config) {
 pub fn no_accounts() {
     println!("No accounts connected yet.");
     println!();
-    println!("  Connect one. Keys go to your keychain, never the config file:");
-    println!(
-        "    {}",
-        shell("zonectl account add <name> --provider <provider>")
-    );
+    println!("  Connect one. zonectl walks you through it and keeps keys in your keychain:");
+    println!("    {}", shell("zonectl account add"));
     println!("  See every provider and what it needs:");
     println!("    {}", shell("zonectl account providers"));
 }
