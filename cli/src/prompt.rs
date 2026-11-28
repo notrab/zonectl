@@ -79,6 +79,17 @@ pub fn text(
     Ok(value.trim().to_string())
 }
 
+/// A full hostname, like `example.com` or `www.example.com`.
+pub fn hostname(prompt: &str, placeholder: &'static str) -> Result<String> {
+    text(prompt, placeholder, None, move |h| {
+        if h.contains('.') {
+            Ok(())
+        } else {
+            bail!("use the full name, like {placeholder}")
+        }
+    })
+}
+
 /// Like `text`, but an empty answer is allowed and means "no more".
 pub fn optional_text(prompt: &str, placeholder: &str) -> Result<Option<String>> {
     let value: String = io(cliclack::input(prompt)

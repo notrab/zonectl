@@ -3,7 +3,7 @@
 use crate::cli::DomainCmd;
 use crate::config::{Account, Config, Domain, normalize_domain};
 use crate::guide::plural;
-use crate::ui::table;
+use crate::ui::{self, table};
 use crate::{doh, guide, prompt, providers};
 use anyhow::{Result, bail};
 use std::collections::BTreeMap;
@@ -78,13 +78,7 @@ fn add(
             pick_untracked(cfg, &account)?
         }
         None => prompt::or_ask(None, "a domain", || {
-            prompt::text("Which domain?", "example.com", None, |d| {
-                if d.contains('.') {
-                    Ok(())
-                } else {
-                    bail!("use the full domain, like example.com")
-                }
-            })
+            prompt::hostname("Which domain?", "example.com")
         })?,
     };
     let group = group_arg(cfg, group, guided)?;
@@ -189,28 +183,26 @@ pub fn track_all(cfg: &mut Config, account: &str, domains: &[String], group: &st
 fn list(cfg: &Config, group: Option<String>, json: bool) -> Result<()> {
     let list = cfg.domains_in(group.as_deref());
     if json {
-        println!("{}", serde_json::to_string_pretty(&list.iter().map(|(n, d)| serde_json::json!({ "domain": n, "account": d.account, "group": d.group })).collect::<Vec<_>>())?);
-        return Ok(());
+        let list: Vec<_> = list
+            .iter()
+            .map(
+                |(n, d)| serde_json::json!({ "domain": n, "account": d.account, "group": d.group }),
+            )
+            .collect();
+        return ui::json(&list);
     }
     if list.is_empty() {
         guide::no_domains(cfg, group.as_deref());
         return Ok(());
     }
-    let mut rows = vec![vec![
-        "DOMAIN".into(),
-        "GROUP".into(),
-        "ACCOUNT".into(),
-        "PROVIDER".into(),
-    ]];
-    for (n, d) in list {
+    let rows = list.into_iter().map(|(n, d)| {
         let provider = cfg
             .accounts
             .get(&d.account)
-            .map(|a| a.provider.clone())
-            .unwrap_or_else(|| "?".into());
-        rows.push(vec![n, d.group, d.account, provider]);
-    }
-    table(&rows);
+            .map_or("?".into(), |a| a.provider.clone());
+        vec![n, d.group, d.account, provider]
+    });
+    table(&["DOMAIN", "GROUP", "ACCOUNT", "PROVIDER"], rows);
     Ok(())
 }
 
@@ -220,17 +212,15 @@ pub fn groups(cfg: &Config, json: bool) -> Result<()> {
         *counts.entry(&d.group).or_default() += 1;
     }
     if json {
-        println!("{}", serde_json::to_string_pretty(&counts)?);
-    } else if counts.is_empty() {
+        return ui::json(&counts);
+    }
+    if counts.is_empty() {
         guide::no_domains(cfg, None);
     } else {
-        let mut rows = vec![vec!["GROUP".into(), "DOMAINS".into()]];
-        rows.extend(
-            counts
-                .iter()
-                .map(|(g, n)| vec![g.to_string(), n.to_string()]),
-        );
-        table(&rows);
+        let rows = counts
+            .iter()
+            .map(|(g, n)| vec![g.to_string(), n.to_string()]);
+        table(&["GROUP", "DOMAINS"], rows);
     }
     Ok(())
 }

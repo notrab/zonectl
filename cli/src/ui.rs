@@ -53,18 +53,51 @@ pub fn shell(cmd: &str) -> String {
     format!("{} {}", color(DIM, "$"), color(CMD, cmd))
 }
 
-/// Print rows as aligned columns; the first row is a dimmed header.
-pub fn table(rows: &[Vec<String>]) {
-    let widths: Vec<usize> = (0..rows.first().map_or(0, Vec::len))
-        .map(|i| rows.iter().map(|r| r[i].chars().count()).max().unwrap_or(0))
+/// Print `rows` as aligned columns under a dimmed `header`.
+pub fn table(header: &[&str], rows: impl IntoIterator<Item = Vec<String>>) {
+    let rows: Vec<Vec<String>> = std::iter::once(header.iter().map(|h| h.to_string()).collect())
+        .chain(rows)
+        .collect();
+    let widths: Vec<usize> = (0..header.len())
+        .map(|i| rows.iter().map(|r| visible_len(&r[i])).max().unwrap_or(0))
         .collect();
     for (n, r) in rows.iter().enumerate() {
         let line: Vec<String> = r
             .iter()
             .zip(&widths)
-            .map(|(c, w)| format!("{c:<w$}"))
+            .map(|(c, w)| format!("{c}{}", " ".repeat(w - visible_len(c))))
             .collect();
         let line = line.join("  ").trim_end().to_string();
-        println!("{}", if n == 0 { color("2", &line) } else { line });
+        println!("{}", if n == 0 { color(DIM, &line) } else { line });
+    }
+}
+
+/// How wide `s` looks in a terminal, leaving out colour codes.
+fn visible_len(s: &str) -> usize {
+    let mut n = 0;
+    let mut in_escape = false;
+    for c in s.chars() {
+        match (in_escape, c) {
+            (false, '\x1b') => in_escape = true,
+            (true, 'm') => in_escape = false,
+            (true, _) => {}
+            (false, _) => n += 1,
+        }
+    }
+    n
+}
+
+/// Print `value` as pretty JSON on stdout.
+pub fn json(value: &impl serde::Serialize) -> anyhow::Result<()> {
+    println!("{}", serde_json::to_string_pretty(value)?);
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn colour_codes_take_no_width() {
+        assert_eq!(super::visible_len("www \x1b[2m(managed)\x1b[0m"), 13);
+        assert_eq!(super::visible_len("plain"), 5);
     }
 }

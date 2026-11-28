@@ -37,13 +37,11 @@ fn find(cfg: &Config, pattern: &str, group: Option<&str>, json: bool) -> Result<
     let mut built: BTreeMap<String, std::result::Result<Box<dyn Provider>, String>> =
         BTreeMap::new();
     for (_, d) in &domains {
-        if !built.contains_key(&d.account) {
-            let p = cfg
-                .account(&d.account)
+        built.entry(d.account.clone()).or_insert_with(|| {
+            cfg.account(&d.account)
                 .and_then(|a| providers::build(&d.account, a))
-                .map_err(|e| format!("{e:#}"));
-            built.insert(d.account.clone(), p);
-        }
+                .map_err(|e| format!("{e:#}"))
+        });
     }
     let searching = prompt::spinner(&format!(
         "Searching {} for \"{pattern}\"",
@@ -105,11 +103,7 @@ fn find(cfg: &Config, pattern: &str, group: Option<&str>, json: bool) -> Result<
             .iter()
             .map(|(d, e)| serde_json::json!({ "domain": d, "error": e }))
             .collect();
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&serde_json::json!({ "matches": h, "errors": f }))?
-        );
-        return Ok(());
+        return ui::json(&serde_json::json!({ "matches": h, "errors": f }));
     }
     if hits.is_empty() {
         println!(
@@ -117,14 +111,8 @@ fn find(cfg: &Config, pattern: &str, group: Option<&str>, json: bool) -> Result<
             guide::plural(domains.len() - failed.len(), "domain")
         );
     } else {
-        let mut rows = vec![vec![
-            "DOMAIN".into(),
-            "NAME".into(),
-            "TYPE".into(),
-            "VALUE".into(),
-        ]];
-        rows.extend(hits.into_iter().map(|(d, n, t, v)| vec![d, n, t, v]));
-        table(&rows);
+        let rows = hits.into_iter().map(|(d, n, t, v)| vec![d, n, t, v]);
+        table(&["DOMAIN", "NAME", "TYPE", "VALUE"], rows);
     }
     for (d, e) in failed {
         eprintln!("{} {d}: {e}", ecolor(ui::YELLOW, "skipped"));

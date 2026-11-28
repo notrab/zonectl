@@ -35,15 +35,12 @@ fn run(cli: Cli) -> Result<()> {
     let json = cli.json;
     let Some(cmd) = cli.cmd else {
         if json {
-            println!(
-                "{}",
-                serde_json::to_string_pretty(&serde_json::json!({
-                    "version": env!("CARGO_PKG_VERSION"),
-                    "config": cfg.path,
-                    "accounts": cfg.accounts.len(),
-                    "domains": cfg.domains.len(),
-                }))?
-            );
+            ui::json(&serde_json::json!({
+                "version": env!("CARGO_PKG_VERSION"),
+                "config": cfg.path,
+                "accounts": cfg.accounts.len(),
+                "domains": cfg.domains.len(),
+            }))?;
         } else {
             guide::home(&cfg, &Cli::command());
         }

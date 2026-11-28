@@ -48,6 +48,34 @@ impl RRset {
     pub fn is_system(&self) -> bool {
         self.readonly || self.rtype == "SOA" || (self.rtype == "NS" && self.name == "@")
     }
+
+    /// An error for records the provider manages, such as SOA, apex NS and pull zones.
+    pub fn ensure_editable(&self) -> Result<()> {
+        if self.is_system() {
+            bail!(
+                "{} {} is managed by the provider and can't be changed here",
+                self.name,
+                self.rtype
+            );
+        }
+        Ok(())
+    }
+
+    /// Whether the set has type `rtype` (any case) and the relative name `name`,
+    /// where each is given.
+    pub fn matches(&self, rtype: Option<&str>, name: Option<&str>) -> bool {
+        rtype.is_none_or(|t| self.rtype.eq_ignore_ascii_case(t))
+            && name.is_none_or(|n| self.name == n)
+    }
+
+    /// Those of `values` that aren't in this set, compared the way the type compares them.
+    pub fn missing<'a>(&self, values: &'a [String]) -> Vec<&'a String> {
+        let have = self.canon();
+        values
+            .iter()
+            .filter(|v| !have.contains(&canonical(&self.rtype, v)))
+            .collect()
+    }
 }
 
 pub fn relative(name: &str, zone: &str) -> String {
@@ -226,12 +254,8 @@ pub fn plan(existing: &[RRset], desired: &[RRset], opts: &PlanOptions) -> Result
     for (key, w) in &want {
         match have.get(key) {
             None => ops.push(Op::Create(w.clone())),
-            Some(h) if h.is_system() => bail!(
-                "{} {} is managed by the provider and can't be changed here",
-                w.name,
-                w.rtype
-            ),
             Some(h) => {
+                h.ensure_editable()?;
                 let ttl_changed = w.ttl.is_some() && w.ttl != h.ttl;
                 if !h.same_values(w) || ttl_changed {
                     let after = RRset {

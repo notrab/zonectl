@@ -1,7 +1,7 @@
 //! Reading a domain: `records`, `export` and `lookup`.
 
 use crate::cli::{ExportArgs, LookupArgs, RecordsArgs};
-use crate::commands::{domain_arg, open};
+use crate::commands::{domain_arg, open, read};
 use crate::config::{Config, normalize_domain};
 use crate::rrset::{RRset, ZoneFile, fqdn, relative};
 use crate::ui::{self, color, table};
@@ -21,18 +21,12 @@ pub fn records(cfg: &Config, args: RecordsArgs, json: bool) -> Result<()> {
         .iter()
         .map(|n| (n.clone(), rtype.as_deref().unwrap_or("*").to_uppercase()))
         .collect();
-    let sets: Vec<RRset> =
-        prompt::with_spinner(&format!("Reading {zone}"), || p.list_for(&zone, &hints))?
-            .into_iter()
-            .filter(|s| {
-                rtype
-                    .as_ref()
-                    .is_none_or(|t| s.rtype.eq_ignore_ascii_case(t))
-            })
-            .filter(|s| name.as_ref().is_none_or(|n| &s.name == n))
-            .collect();
+    let sets: Vec<RRset> = read(p.as_ref(), &zone, &hints)?
+        .into_iter()
+        .filter(|s| s.matches(rtype.as_deref(), name.as_deref()))
+        .collect();
     if json {
-        println!("{}", serde_json::to_string_pretty(&sets)?);
+        ui::json(&sets)?;
     } else if sets.is_empty() {
         no_records(&zone, name.as_deref(), rtype.as_deref(), p.writable());
     } else {
@@ -45,7 +39,7 @@ pub fn export(cfg: &Config, args: ExportArgs) -> Result<()> {
     let ExportArgs { domain } = args;
     let domain = domain_arg(cfg, domain, "Export which domain?")?;
     let (zone, p) = open(cfg, &domain)?;
-    let records = prompt::with_spinner(&format!("Reading {zone}"), || p.list(&zone))?
+    let records = read(p.as_ref(), &zone, &[])?
         .into_iter()
         .filter(|s| !s.is_system())
         .collect();
@@ -56,23 +50,14 @@ pub fn export(cfg: &Config, args: ExportArgs) -> Result<()> {
 pub fn lookup(args: LookupArgs, json: bool) -> Result<()> {
     let LookupArgs { name, rtype } = args;
     let name = prompt::or_ask(name, "a hostname", || {
-        prompt::text("Look up which hostname?", "www.example.com", None, |n| {
-            if n.contains('.') {
-                Ok(())
-            } else {
-                anyhow::bail!("use a full hostname, like www.example.com")
-            }
-        })
+        prompt::hostname("Look up which hostname?", "www.example.com")
     })?;
     let (status, answers) = prompt::with_spinner("Asking public DNS", || {
         doh::lookup(&normalize_domain(&name), &rtype.to_uppercase())
     })?;
     if json {
         let a: Vec<_> = answers.iter().map(|a| serde_json::json!({ "name": a.name, "type": a.rtype, "ttl": a.ttl, "data": a.data })).collect();
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&serde_json::json!({ "status": status, "answers": a }))?
-        );
+        ui::json(&serde_json::json!({ "status": status, "answers": a }))?;
     } else if answers.is_empty() {
         println!(
             "no {} records for {name} ({})",
@@ -84,44 +69,27 @@ pub fn lookup(args: LookupArgs, json: bool) -> Result<()> {
             }
         );
     } else {
-        let mut rows = vec![vec![
-            "NAME".into(),
-            "TYPE".into(),
-            "TTL".into(),
-            "DATA".into(),
-        ]];
-        rows.extend(answers.iter().map(|a| {
-            vec![
-                a.name.clone(),
-                a.rtype.clone(),
-                a.ttl.to_string(),
-                a.data.clone(),
-            ]
-        }));
-        table(&rows);
+        let rows = answers
+            .into_iter()
+            .map(|a| vec![a.name, a.rtype, a.ttl.to_string(), a.data]);
+        table(&["NAME", "TYPE", "TTL", "DATA"], rows);
     }
     Ok(())
 }
 
 fn print_sets(sets: &[RRset]) {
-    let mut rows = vec![vec![
-        "NAME".into(),
-        "TYPE".into(),
-        "TTL".into(),
-        "VALUE".into(),
-    ]];
-    for s in sets {
-        for v in &s.values {
-            let ttl = s.ttl.map(|t| t.to_string()).unwrap_or_else(|| "-".into());
-            let name = if s.readonly {
-                format!("{} {}", s.name, color("2", "(managed)"))
-            } else {
-                s.name.clone()
-            };
-            rows.push(vec![name, s.rtype.clone(), ttl, v.clone()]);
-        }
-    }
-    table(&rows);
+    let rows = sets.iter().flat_map(|s| {
+        let ttl = s.ttl.map_or("-".into(), |t| t.to_string());
+        let name = if s.readonly {
+            format!("{} {}", s.name, color(ui::DIM, "(managed)"))
+        } else {
+            s.name.clone()
+        };
+        s.values
+            .iter()
+            .map(move |v| vec![name.clone(), s.rtype.clone(), ttl.clone(), v.clone()])
+    });
+    table(&["NAME", "TYPE", "TTL", "VALUE"], rows);
 }
 
 /// What `records` prints when nothing matches, naming exactly what was asked for.

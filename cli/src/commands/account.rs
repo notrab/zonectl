@@ -26,21 +26,15 @@ pub fn run(cfg: &mut Config, c: AccountCmd, json: bool) -> Result<()> {
         }
         AccountCmd::Remove { name, yes } => remove(cfg, name, yes),
         AccountCmd::Providers => {
-            let mut rows = vec![vec![
-                "PROVIDER".into(),
-                "SECRETS".into(),
-                "OPTIONS".into(),
-                "NOTE".into(),
-            ]];
-            rows.extend(providers::SPECS.iter().map(|s| {
+            let rows = providers::SPECS.iter().map(|s| {
                 vec![
                     s.name.into(),
                     s.secrets.join(","),
                     s.options.join(","),
                     s.note.into(),
                 ]
-            }));
-            table(&rows);
+            });
+            table(&["PROVIDER", "SECRETS", "OPTIONS", "NOTE"], rows);
             Ok(())
         }
     }
@@ -297,43 +291,33 @@ fn option_hint(option: &str) -> &'static str {
 
 fn list(cfg: &Config, json: bool) -> Result<()> {
     if json {
-        println!("{}", serde_json::to_string_pretty(&cfg.accounts)?);
-        return Ok(());
+        return ui::json(&cfg.accounts);
     }
     if cfg.accounts.is_empty() {
         guide::no_accounts();
         return Ok(());
     }
-    let mut rows = vec![vec![
-        "ACCOUNT".into(),
-        "PROVIDER".into(),
-        "SECRETS".into(),
-        "DOMAINS".into(),
-    ]];
-    for (n, a) in &cfg.accounts {
-        let s: Vec<String> = a
+    let rows = cfg.accounts.iter().map(|(n, a)| {
+        let secrets: Vec<String> = a
             .secrets
             .iter()
             .map(|(k, v)| {
-                format!(
-                    "{k}={}",
-                    if v.starts_with("op://") {
-                        "1password"
-                    } else {
-                        v
-                    }
-                )
+                let source = if v.starts_with("op://") {
+                    "1password"
+                } else {
+                    v
+                };
+                format!("{k}={source}")
             })
             .collect();
-        let count = cfg.domains_of(n).count();
-        rows.push(vec![
+        vec![
             n.clone(),
             a.provider.clone(),
-            s.join(" "),
-            count.to_string(),
-        ]);
-    }
-    table(&rows);
+            secrets.join(" "),
+            cfg.domains_of(n).count().to_string(),
+        ]
+    });
+    table(&["ACCOUNT", "PROVIDER", "SECRETS", "DOMAINS"], rows);
     Ok(())
 }
 
