@@ -46,75 +46,110 @@ impl Ids {
 }
 
 pub struct Spec {
+    /// What `--provider` and the config file call it.
     pub name: &'static str,
+    /// How people know it, for pickers.
+    pub title: &'static str,
+    /// What it needs, in a few words, for pickers.
+    pub hint: &'static str,
     pub secrets: &'static [&'static str],
     pub options: &'static [&'static str],
     pub note: &'static str,
 }
 
+impl Spec {
+    /// Whether zonectl talks to the provider's API, so it can list and change
+    /// domains itself. Only `manual` can't.
+    pub fn has_api(&self) -> bool {
+        self.name != "manual"
+    }
+}
+
 pub const SPECS: &[Spec] = &[
     Spec {
         name: "bunny",
+        title: "bunny.net",
+        hint: "Account API key from dash.bunny.net",
         secrets: &["api_key"],
         options: &[],
         note: "Account API key from dash.bunny.net > Account > API",
     },
     Spec {
         name: "cloudflare",
+        title: "Cloudflare",
+        hint: "API token with Zone:DNS:Edit",
         secrets: &["token"],
         options: &[],
         note: "API token with Zone:DNS:Edit (and Zone:Read)",
     },
     Spec {
         name: "porkbun",
+        title: "Porkbun",
+        hint: "API key, with API access on for each domain",
         secrets: &["api_key", "secret_key"],
         options: &[],
         note: "Enable API access per domain in the Porkbun dashboard",
     },
     Spec {
         name: "namecheap",
+        title: "Namecheap",
+        hint: "API key and an allowlisted IP",
         secrets: &["api_key"],
         options: &["username", "client_ip"],
         note: "Enable the API and allowlist client_ip (your public IP) under Profile > Tools",
     },
     Spec {
         name: "godaddy",
+        title: "GoDaddy",
+        hint: "Production API key and secret",
         secrets: &["api_key", "api_secret"],
         options: &[],
         note: "Production key from developer.godaddy.com; GoDaddy limits API access to larger accounts",
     },
     Spec {
         name: "route53",
+        title: "AWS Route 53",
+        hint: "IAM access key with Route 53 permissions",
         secrets: &["access_key_id", "secret_access_key"],
         options: &[],
         note: "IAM user with route53:List*, route53:Get*, route53:ChangeResourceRecordSets",
     },
     Spec {
         name: "ionos",
+        title: "IONOS",
+        hint: "Key from developer.hosting.ionos.com",
         secrets: &["api_key"],
         options: &[],
         note: "Key from developer.hosting.ionos.com, written as prefix.secret",
     },
     Spec {
         name: "dnsimple",
+        title: "DNSimple",
+        hint: "Account API token",
         secrets: &["token"],
         options: &[],
         note: "Account API token from dnsimple.com > Account > Automation (user tokens also need --option account_id=...)",
     },
     Spec {
         name: "vercel",
+        title: "Vercel",
+        hint: "Token from vercel.com/account/tokens",
         secrets: &["token"],
         options: &[],
         note: "Token from vercel.com/account/tokens; add --option team_id=... for team domains",
     },
     Spec {
         name: "digitalocean",
+        title: "DigitalOcean",
+        hint: "Personal access token",
         secrets: &["token"],
         options: &[],
         note: "Personal access token with domain read and write scopes",
     },
     Spec {
         name: "manual",
+        title: "No DNS API (123-reg, Fasthosts, …)",
+        hint: "Reads public DNS and tells you what to change",
         secrets: &[],
         options: &[],
         note: "Any registrar without a DNS API (123-reg, Fasthosts, ...). Reads public DNS; writes print what to change in the dashboard",

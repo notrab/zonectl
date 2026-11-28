@@ -5,7 +5,8 @@
 //! terminals, `--no-input` wasn't passed and `CI` isn't set). Anywhere else a
 //! missing argument is an error that says what to pass.
 
-use crate::config::Config;
+use crate::config::{Account, Config};
+use crate::guide::plural;
 use crate::providers;
 use crate::rrset;
 use anyhow::{Result, anyhow, bail};
@@ -101,6 +102,16 @@ pub fn confirm(prompt: &str, default: bool) -> Result<bool> {
     io(cliclack::confirm(prompt).initial_value(default).interact())
 }
 
+/// A choice whose label is its value, the usual case for names and domains.
+pub fn item(value: &str, hint: impl Into<String>) -> (String, String, String) {
+    (value.to_string(), value.to_string(), hint.into())
+}
+
+/// A choice for each of `values`, with no hint.
+pub fn items(values: &[String]) -> Vec<(String, String, String)> {
+    values.iter().map(|v| item(v, "")).collect()
+}
+
 /// Pick one of `items` (value, label, hint). Typing filters the list.
 pub fn select<T: Clone + Eq>(prompt: &str, items: Vec<(T, String, String)>) -> Result<T> {
     let filter = items.len() > 7;
@@ -156,25 +167,14 @@ pub fn domain(cfg: &Config, prompt: &str) -> Result<String> {
     let items = cfg
         .domains
         .iter()
-        .map(|(name, d)| {
-            (
-                name.clone(),
-                name.clone(),
-                format!("{} · {}", d.group, d.account),
-            )
-        })
+        .map(|(name, d)| item(name, format!("{} · {}", d.group, d.account)))
         .collect();
     select(prompt, items)
 }
 
 /// An account, picked from those `keep` allows. With only one, it's used without asking.
-pub fn account(
-    cfg: &Config,
-    prompt: &str,
-    keep: impl Fn(&crate::config::Account) -> bool,
-) -> Result<String> {
-    let names: Vec<(&String, &crate::config::Account)> =
-        cfg.accounts.iter().filter(|(_, a)| keep(a)).collect();
+pub fn account(cfg: &Config, prompt: &str, keep: impl Fn(&Account) -> bool) -> Result<String> {
+    let names: Vec<(&String, &Account)> = cfg.accounts.iter().filter(|(_, a)| keep(a)).collect();
     match names.as_slice() {
         [] if cfg.accounts.is_empty() => {
             bail!("no accounts connected yet; run `zonectl account add` to connect one")
@@ -193,46 +193,26 @@ pub fn account(
             names
                 .iter()
                 .map(|(n, a)| {
-                    let count = cfg.domains.values().filter(|d| &d.account == *n).count();
-                    (
-                        (*n).clone(),
-                        (*n).clone(),
-                        format!("{} · {}", a.provider, crate::guide::plural(count, "domain")),
-                    )
+                    let count = cfg.domains_of(n).count();
+                    item(n, format!("{} · {}", a.provider, plural(count, "domain")))
                 })
                 .collect(),
         ),
     }
 }
 
-/// Accounts whose provider can list its own domains (everything but `manual`).
-pub fn listable(a: &crate::config::Account) -> bool {
-    providers::spec(&a.provider).is_ok_and(|s| s.name != "manual")
+/// Accounts whose provider can list its own domains.
+pub fn listable(a: &Account) -> bool {
+    providers::spec(&a.provider).is_ok_and(|s| s.has_api())
 }
 
-/// A provider for a new account, with what it needs as the hint.
+/// A provider for a new account, in the order `account providers` lists them.
 pub fn provider() -> Result<&'static str> {
     let items = providers::SPECS
         .iter()
-        .map(|s| {
-            let hint = if s.name == "manual" {
-                "123-reg, Fasthosts or any registrar without a DNS API".to_string()
-            } else {
-                short(s.note)
-            };
-            (s.name, s.name.to_string(), hint)
-        })
+        .map(|s| (s.name, s.title.to_string(), s.hint.to_string()))
         .collect();
     select("Where does this account's DNS live?", items)
-}
-
-fn short(note: &str) -> String {
-    let first = note.split(';').next().unwrap_or(note).trim();
-    if first.chars().count() > 60 {
-        format!("{}…", first.chars().take(59).collect::<String>())
-    } else {
-        first.to_string()
-    }
 }
 
 /// A group for new domains: one that exists, `personal`, or a new one.
@@ -244,12 +224,14 @@ pub fn group(cfg: &Config) -> Result<String> {
         .into_iter()
         .map(|g| {
             let n = cfg.domains.values().filter(|d| d.group == g).count();
-            let hint = if n == 0 {
-                String::new()
-            } else {
-                crate::guide::plural(n, "domain")
-            };
-            (g.clone(), g, hint)
+            item(
+                &g,
+                if n == 0 {
+                    String::new()
+                } else {
+                    plural(n, "domain")
+                },
+            )
         })
         .collect();
     items.push((NEW.into(), "New group…".into(), "e.g. client:acme".into()));
@@ -275,15 +257,12 @@ pub fn rtype() -> Result<String> {
         ("TXT", "text, e.g. SPF or a verification code"),
         ("CAA", "which CAs may issue certificates"),
     ];
-    let mut items: Vec<(String, String, String)> = COMMON
-        .iter()
-        .map(|(t, h)| (t.to_string(), t.to_string(), h.to_string()))
-        .collect();
+    let mut items: Vec<_> = COMMON.iter().map(|(t, h)| item(t, *h)).collect();
     items.extend(
         rrset::TYPES
             .iter()
             .filter(|t| !COMMON.iter().any(|(c, _)| c == *t))
-            .map(|t| (t.to_string(), t.to_string(), String::new())),
+            .map(|t| item(t, "")),
     );
     select("Record type", items)
 }
@@ -295,7 +274,7 @@ pub fn record_name(zone: &str) -> Result<String> {
         &format!("Name (@ for {zone} itself)"),
         "@ or www",
         Some("@"),
-        move |n| rrset::check_name(&crate::rrset::relative(n, &zone)),
+        move |n| rrset::check_name(&rrset::relative(n, &zone)),
     )
 }
 

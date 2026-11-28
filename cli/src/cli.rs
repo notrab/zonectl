@@ -15,8 +15,8 @@ const HELP: &str = "\
 
 const AFTER_HELP: &str = "\
 \x1b[1;32mExamples:\x1b[0m
-  \x1b[1;36mzonectl account add cf --provider cloudflare\x1b[0m   Save a Cloudflare token to your keychain
-  \x1b[1;36mzonectl domain import cf --group personal\x1b[0m      Track every domain the account can see
+  \x1b[1;36mzonectl account add bunny --provider bunny\x1b[0m     Save a bunny.net API key to your keychain
+  \x1b[1;36mzonectl domain import bunny --group personal\x1b[0m   Track every domain the account can see
   \x1b[1;36mzonectl set acme.co.uk A @ 203.0.113.10\x1b[0m        Change a record, after showing the plan
   \x1b[1;36mzonectl find 76.76.21.21 --group client\x1b[0m        Find client domains pointing at an IP
 
@@ -232,7 +232,7 @@ pub enum AccountCmd {
 #[derive(Args)]
 pub struct AccountAddArgs {
     #[arg(
-        help = "A name you choose for this login, e.g. cf or acme-nc; leave it out to be walked through"
+        help = "A name you choose for this login, e.g. bunny or acme-nc; leave it out to be walked through"
     )]
     pub name: Option<String>,
     #[arg(long, short, value_parser = providers::possible_values(), ignore_case = true, help = "Where this account's DNS lives")]

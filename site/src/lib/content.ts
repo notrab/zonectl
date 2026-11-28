@@ -34,7 +34,7 @@ export const pains = [
 export const groupPoints = [
 	{
 		title: 'Import in one go.',
-		body: '<code>zonectl domain import cf</code> adds every domain an account can see.'
+		body: '<code>zonectl domain import bunny</code> adds every domain an account can see.'
 	},
 	{
 		title: 'One client, several registrars.',
@@ -106,6 +106,7 @@ export const noApiPoints = [
 ];
 
 export const providers = [
+	{ name: 'bunny.net', notes: 'Pull zone and script records shown, not changed' },
 	{ name: 'Cloudflare', notes: 'API token with Zone:DNS:Edit. Proxy setting kept on update' },
 	{
 		name: 'Route 53',
@@ -115,7 +116,6 @@ export const providers = [
 	{ name: 'GoDaddy', notes: 'GoDaddy only gives API access to larger accounts' },
 	{ name: 'Porkbun', notes: 'Turn on API access per domain. 600 s minimum TTL' },
 	{ name: 'IONOS', notes: 'Key from the IONOS developer portal' },
-	{ name: 'Bunny', notes: 'Pull zone and script records shown, not changed' },
 	{ name: 'DNSimple', notes: 'Account token, or a user token plus account ID' },
 	{ name: 'Vercel', notes: 'Personal and team domains' },
 	{ name: 'DigitalOcean', notes: 'Personal access token. 30 s minimum TTL' },
@@ -130,7 +130,7 @@ export const writableProviders = providers.filter((p) => !p.readOnly).length;
 
 export const steps = [
 	install.brew,
-	'zonectl account add cf --provider cloudflare',
-	'zonectl domain import cf --group personal',
+	'zonectl account add bunny --provider bunny',
+	'zonectl domain import bunny --group personal',
 	'zonectl records yourdomain.com'
 ];

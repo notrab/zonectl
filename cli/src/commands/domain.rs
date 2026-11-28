@@ -27,7 +27,7 @@ pub fn run(cfg: &mut Config, c: DomainCmd, json: bool) -> Result<()> {
                         "Move which domains?",
                         cfg.domains
                             .iter()
-                            .map(|(n, d)| (n.clone(), n.clone(), d.group.clone()))
+                            .map(|(n, d)| prompt::item(n, d.group.clone()))
                             .collect(),
                         false,
                     )
@@ -87,11 +87,7 @@ fn add(
             })
         })?,
     };
-    let group = match group {
-        Some(g) => g,
-        None if guided => prompt::group(cfg)?,
-        None => DEFAULT_GROUP.into(),
-    };
+    let group = group_arg(cfg, group, guided)?;
     let name = track(cfg, &domain, &account, &group, check)?;
     println!("tracking {name} in {group}");
     Ok(())
@@ -99,17 +95,28 @@ fn add(
 
 /// One of the account's domains that isn't tracked yet.
 fn pick_untracked(cfg: &Config, account: &str) -> Result<String> {
-    let p = providers::build(account, cfg.account(account)?)?;
-    let zones = prompt::with_spinner(&format!("Listing {account}'s domains"), || p.zones())?;
-    let fresh: Vec<(String, String, String)> = zones
-        .into_iter()
-        .filter(|z| !cfg.domains.contains_key(z))
-        .map(|z| (z.clone(), z, String::new()))
-        .collect();
+    let fresh = untracked(cfg, account)?;
     if fresh.is_empty() {
         bail!("every domain {account} can see is already tracked");
     }
-    prompt::select("Which domain?", fresh)
+    prompt::select("Which domain?", prompt::items(&fresh))
+}
+
+/// The domains `account` can see that aren't tracked yet.
+fn untracked(cfg: &Config, account: &str) -> Result<Vec<String>> {
+    let p = providers::build(account, cfg.account(account)?)?;
+    let zones = prompt::with_spinner(&format!("Listing {account}'s domains"), || p.zones())?;
+    Ok(cfg.untracked(zones))
+}
+
+/// The group the command was given; otherwise one picked in a guided flow, or
+/// `personal`.
+fn group_arg(cfg: &Config, group: Option<String>, guided: bool) -> Result<String> {
+    match group {
+        Some(g) => Ok(g),
+        None if guided => prompt::group(cfg),
+        None => Ok(DEFAULT_GROUP.into()),
+    }
 }
 
 /// `domain import`. Given an account it imports everything new, as before; leave
@@ -119,12 +126,7 @@ fn import(cfg: &mut Config, account: Option<String>, group: Option<String>) -> R
     let account = prompt::or_ask(account, "an account", || {
         prompt::account(cfg, "Import from which account?", prompt::listable)
     })?;
-    let p = providers::build(&account, cfg.account(&account)?)?;
-    let zones = prompt::with_spinner(&format!("Listing {account}'s domains"), || p.zones())?;
-    let mut fresh: Vec<String> = zones
-        .into_iter()
-        .filter(|z| !cfg.domains.contains_key(z))
-        .collect();
+    let mut fresh = untracked(cfg, &account)?;
     if guided {
         if fresh.is_empty() {
             println!("every domain {account} can see is already tracked");
@@ -132,18 +134,11 @@ fn import(cfg: &mut Config, account: Option<String>, group: Option<String>) -> R
         }
         fresh = prompt::multiselect(
             "Which domains should zonectl track?",
-            fresh
-                .iter()
-                .map(|z| (z.clone(), z.clone(), String::new()))
-                .collect(),
+            prompt::items(&fresh),
             true,
         )?;
     }
-    let group = match group {
-        Some(g) => g,
-        None if guided => prompt::group(cfg)?,
-        None => DEFAULT_GROUP.into(),
-    };
+    let group = group_arg(cfg, group, guided)?;
     track_all(cfg, &account, &fresh, &group)?;
     println!(
         "imported {} from {account} into {group}",

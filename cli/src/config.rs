@@ -105,6 +105,22 @@ impl Config {
         }
     }
 
+    /// The tracked domains that belong to `account`.
+    pub fn domains_of<'a>(&'a self, account: &'a str) -> impl Iterator<Item = &'a String> {
+        self.domains
+            .iter()
+            .filter(move |(_, d)| d.account == account)
+            .map(|(n, _)| n)
+    }
+
+    /// Those of `zones` that aren't tracked yet.
+    pub fn untracked(&self, zones: Vec<String>) -> Vec<String> {
+        zones
+            .into_iter()
+            .filter(|z| !self.domains.contains_key(z))
+            .collect()
+    }
+
     pub fn domains_in(&self, group: Option<&str>) -> Vec<(String, Domain)> {
         self.domains
             .iter()

@@ -12,7 +12,7 @@ export const showcase = {
 acme.co.uk      client:acme   acme-nc    namecheap
 acme.com        client:acme   acme-aws   route53
 harbour.coffee  client:harb   harb-gd    godaddy
-notrab.dev      personal      cf         cloudflare
+notrab.dev      personal      bunny      bunny
 side-project.io personal      porky      porkbun
 quill.co        client:quill  quill-reg  <span class="t-mod">manual</span>
 

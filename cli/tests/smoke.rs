@@ -286,6 +286,110 @@ fn cloudflare_set_add_rm_round_trip() {
 }
 
 #[test]
+fn bunny_set_add_rm_and_leaves_pull_zones_alone() {
+    let records = Arc::new(Mutex::new(vec![
+        json!({ "Id": 1, "Type": 0, "Name": "", "Value": "1.1.1.1", "Ttl": 300 }),
+        json!({ "Id": 2, "Type": 7, "Name": "cdn", "Value": "", "Ttl": 300, "AcceleratedPullZoneId": 42 }),
+    ]));
+    let state = records.clone();
+    let (url, log) = serve(move |method, path, body| {
+        let mut recs = state.lock().unwrap();
+        let path = path.split('?').next().unwrap();
+        match (method, path) {
+            ("GET", "/dnszone") => json!({
+                "Items": [{ "Id": 7, "Domain": "example.com" }],
+                "HasMoreItems": false
+            })
+            .to_string(),
+            ("GET", "/dnszone/7") => json!({ "Id": 7, "Records": *recs }).to_string(),
+            ("PUT", "/dnszone/7/records") => {
+                let mut r: Value = serde_json::from_str(body).unwrap();
+                r["Id"] = json!(recs.len() + 10);
+                recs.push(r.clone());
+                r.to_string()
+            }
+            (m, p) if p.starts_with("/dnszone/7/records/") => {
+                let id: u64 = p.rsplit('/').next().unwrap().parse().unwrap();
+                let at = recs.iter().position(|r| r["Id"] == id).unwrap();
+                if m == "DELETE" {
+                    recs.remove(at);
+                } else {
+                    let mut r: Value = serde_json::from_str(body).unwrap();
+                    r["Id"] = json!(id);
+                    recs[at] = r;
+                }
+                "{}".into()
+            }
+            _ => panic!("unexpected {method} {path}"),
+        }
+    });
+    let dir = setup(
+        "[accounts.bunny]\nprovider = \"bunny\"\nsecrets = { api_key = \"keychain\" }\n\n[domains.\"example.com\"]\naccount = \"bunny\"\n",
+    );
+    let env = [
+        ("ZONECTL_BUNNY_URL", url.as_str()),
+        ("ZONECTL_BUNNY_API_KEY", "k3y"),
+    ];
+
+    let (ok, out) = zonectl(&dir.0, &env, &["records", "example.com"]);
+    assert!(ok, "{out}");
+    assert!(
+        out.contains("1.1.1.1") && out.contains("pullzone:42"),
+        "{out}"
+    );
+    assert!(out.contains("(managed)"), "{out}");
+
+    let (ok, out) = zonectl(
+        &dir.0,
+        &env,
+        &["set", "example.com", "A", "@", "203.0.113.10", "--yes"],
+    );
+    assert!(ok, "{out}");
+    let (ok, out) = zonectl(
+        &dir.0,
+        &env,
+        &["add", "example.com", "TXT", "_check", "hello", "--yes"],
+    );
+    assert!(ok, "{out}");
+    {
+        let recs = records.lock().unwrap();
+        let a = recs.iter().find(|r| r["Type"] == 0).unwrap();
+        assert_eq!(
+            (&a["Id"], &a["Value"], &a["Name"]),
+            (&json!(1), &json!("203.0.113.10"), &json!(""))
+        );
+        let txt = recs.iter().find(|r| r["Type"] == 3).unwrap();
+        assert_eq!(
+            (&txt["Name"], &txt["Value"]),
+            (&json!("_check"), &json!("hello"))
+        );
+    }
+
+    let (ok, out) = zonectl(
+        &dir.0,
+        &env,
+        &["rm", "example.com", "PULLZONE", "cdn", "--yes"],
+    );
+    assert!(!ok && out.contains("managed by the provider"), "{out}");
+    let (ok, out) = zonectl(
+        &dir.0,
+        &env,
+        &["rm", "example.com", "TXT", "_check", "--yes"],
+    );
+    assert!(ok, "{out}");
+
+    let recs = records.lock().unwrap();
+    assert_eq!(recs.len(), 2, "{recs:?}");
+    assert!(recs.iter().any(|r| r["AcceleratedPullZoneId"] == 42));
+    let log = log.lock().unwrap();
+    assert!(
+        !log.iter()
+            .any(|(m, p, _)| m != "GET" && p.ends_with("/records/2")),
+        "the pull zone record was touched: {log:?}"
+    );
+}
+
+#[test]
 fn namecheap_set_hosts_keeps_untouched_records() {
     let (url, log) = serve(|_, _, body| {
         if body.contains("getHosts") {

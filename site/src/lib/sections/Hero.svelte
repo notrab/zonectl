@@ -28,7 +28,7 @@
 				>
 					{providers.length}
 				</b>
-				<span class="truncate">Cloudflare, Route 53, Namecheap, GoDaddy and more</span>
+				<span class="truncate">bunny.net, Cloudflare, Route 53, Namecheap and more</span>
 				<Icon name="chevron" class="size-3 shrink-0 text-ink-3" />
 			</a>
 

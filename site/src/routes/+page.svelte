@@ -12,7 +12,7 @@
 
 	const title = 'zonectl: one CLI for DNS across every registrar';
 	const description =
-		"Your own domains and your clients' domains, wherever they're registered. List, change, search and diff DNS records across Cloudflare, Route 53, Namecheap, GoDaddy and more from one command line.";
+		"Your own domains and your clients' domains, wherever they're registered. List, change, search and diff DNS records across bunny.net, Cloudflare, Route 53, Namecheap, GoDaddy and more from one command line.";
 </script>
 
 <svelte:head>

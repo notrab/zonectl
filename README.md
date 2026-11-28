@@ -3,8 +3,8 @@
 One CLI for the DNS of every domain you look after, wherever it's registered. Your own domains and client domains you can't move sit side by side, grouped so you can tell them apart.
 
 ```sh
-zonectl account add cf --provider cloudflare          # prompts for the token, saves it to the OS keychain
-zonectl domain import cf --group personal
+zonectl account add bunny --provider bunny            # prompts for the API key, saves it to the OS keychain
+zonectl domain import bunny --group personal
 zonectl domain add acme.co.uk --account acme-nc --group client:acme
 
 zonectl records acme.co.uk
@@ -100,9 +100,9 @@ zonectl account add acme-nc --provider namecheap \
 The config lives at `~/.config/zonectl/config.toml` on macOS and Linux (respecting `XDG_CONFIG_HOME`), or `%APPDATA%\zonectl` on Windows. Set `--config` or `ZONECTL_CONFIG` to use another file.
 
 ```toml
-[accounts.cf]
-provider = "cloudflare"
-secrets = { token = "keychain" }
+[accounts.bunny]
+provider = "bunny"
+secrets = { api_key = "keychain" }
 
 [accounts.acme-nc]
 provider = "namecheap"
@@ -110,7 +110,7 @@ options = { username = "acme", client_ip = "203.0.113.9" }
 secrets = { api_key = "op://Clients/Acme Namecheap/credential" }
 
 [domains."jamie.dev"]
-account = "cf"
+account = "bunny"
 
 [domains."acme.co.uk"]
 account = "acme-nc"
@@ -161,7 +161,7 @@ cargo build --release
 cargo test
 ```
 
-The tests drive the binary against local fake servers for Cloudflare, Namecheap, Route 53 and the manual provider. Every provider's base URL can be overridden with `ZONECTL_<PROVIDER>_URL`, and DNS-over-HTTPS with `ZONECTL_DOH_URL`.
+The tests drive the binary against local fake servers for bunny.net, Cloudflare, Namecheap, Route 53 and the manual provider. Every provider's base URL can be overridden with `ZONECTL_<PROVIDER>_URL`, and DNS-over-HTTPS with `ZONECTL_DOH_URL`.
 
 ## Website
 

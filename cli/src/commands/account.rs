@@ -72,7 +72,7 @@ fn add(cfg: &mut Config, args: AccountAddArgs) -> Result<()> {
         Some(p) => p,
         None if prompt::enabled() => prompt::provider()?.to_string(),
         None => bail!(
-            "pick a provider with --provider, for example `zonectl account add {} --provider cloudflare`\n\nProviders: {}\n\nRun `zonectl account providers` to see what each one needs.",
+            "pick a provider with --provider, for example `zonectl account add {} --provider bunny`\n\nProviders: {}\n\nRun `zonectl account providers` to see what each one needs.",
             name.as_deref().unwrap_or("<name>"),
             providers::names().join(", ")
         ),
@@ -139,9 +139,9 @@ fn add(cfg: &mut Config, args: AccountAddArgs) -> Result<()> {
         return track_after_add(cfg, &name, spec);
     }
     println!("{} saved {name} ({provider})", color(ui::GREEN, "✓"));
-    if !cfg.domains.values().any(|d| d.account == name) {
+    if cfg.domains_of(&name).next().is_none() {
         println!();
-        if spec.name == "manual" {
+        if !spec.has_api() {
             println!("Next, add each domain it looks after:");
             println!(
                 "  {}",
@@ -203,7 +203,7 @@ fn ask_keys(name: &str, spec: &Spec, acct: &mut Account) -> Result<()> {
 /// The end of a guided `account add`: check the key works, then offer to track
 /// the account's domains (or, for a registrar without an API, add one by hand).
 fn track_after_add(cfg: &mut Config, name: &str, spec: &Spec) -> Result<()> {
-    if spec.name == "manual" {
+    if !spec.has_api() {
         prompt::note(
             "This registrar has no DNS API, so zonectl reads public DNS and tells you what to change in its dashboard.",
         )?;
@@ -241,19 +241,13 @@ fn track_after_add(cfg: &mut Config, name: &str, spec: &Spec) -> Result<()> {
             )));
         }
     };
-    let fresh: Vec<String> = zones
-        .into_iter()
-        .filter(|z| !cfg.domains.contains_key(z))
-        .collect();
+    let fresh = cfg.untracked(zones);
     if fresh.is_empty() {
         return prompt::outro("Every domain it can see is already tracked");
     }
     let picked = prompt::multiselect(
         "Which domains should zonectl track?",
-        fresh
-            .iter()
-            .map(|z| (z.clone(), z.clone(), String::new()))
-            .collect(),
+        prompt::items(&fresh),
         true,
     )?;
     let group = prompt::group(cfg)?;
@@ -264,7 +258,7 @@ fn track_after_add(cfg: &mut Config, name: &str, spec: &Spec) -> Result<()> {
     ))
 }
 
-/// `cf`, then `cf-2`, ... whichever isn't taken. Uses the provider's name.
+/// `bunny`, then `bunny-2`, ... whichever isn't taken. Uses the provider's name.
 fn free_name(cfg: &Config, provider: &str) -> String {
     let base = match provider {
         "manual" => "registrar",
@@ -288,7 +282,7 @@ fn check_account_name(n: &str) -> Result<()> {
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
     {
-        bail!("use letters, numbers, - and _ only, like cf or acme-nc");
+        bail!("use letters, numbers, - and _ only, like bunny or acme-nc");
     }
     Ok(())
 }
@@ -331,7 +325,7 @@ fn list(cfg: &Config, json: bool) -> Result<()> {
                 )
             })
             .collect();
-        let count = cfg.domains.values().filter(|d| &d.account == n).count();
+        let count = cfg.domains_of(n).count();
         rows.push(vec![
             n.clone(),
             a.provider.clone(),
@@ -348,16 +342,11 @@ fn remove(cfg: &mut Config, name: Option<String>, yes: bool) -> Result<()> {
     if !cfg.accounts.contains_key(&name) {
         cfg.account(&name)?;
     }
-    let used: Vec<&String> = cfg
-        .domains
-        .iter()
-        .filter(|(_, d)| d.account == name)
-        .map(|(n, _)| n)
-        .collect();
+    let used: Vec<&str> = cfg.domains_of(&name).map(String::as_str).collect();
     if !used.is_empty() {
         bail!(
             "{name} still has domains: {}; remove or re-point them first",
-            used.into_iter().cloned().collect::<Vec<_>>().join(", ")
+            used.join(", ")
         );
     }
     if !yes

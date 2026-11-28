@@ -27,7 +27,7 @@
 		},
 		{
 			title: "Hands off what you didn't mention",
-			body: 'Nameservers, SOA, Route 53 aliases and Bunny pull zone records are shown but never changed.'
+			body: 'Nameservers, SOA, Route 53 aliases and bunny.net pull zone records are shown but never changed.'
 		},
 		{
 			title: 'Pruning stays narrow',
