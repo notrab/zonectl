@@ -4,7 +4,8 @@ use std::process::Command;
 const SERVICE: &str = "zonectl";
 
 fn entry(account: &str, field: &str) -> Result<keyring::Entry> {
-    Ok(keyring::Entry::new(SERVICE, &format!("{account}/{field}"))?)
+    keyring::Entry::new(SERVICE, &format!("{account}/{field}"))
+        .context("couldn't open the OS keychain")
 }
 
 pub fn store(account: &str, field: &str, value: &str) -> Result<()> {
@@ -34,9 +35,9 @@ pub fn resolve(account: &str, field: &str, reference: &str) -> Result<String> {
         return Ok(v);
     }
     if reference == "keychain" {
-        return entry(account, field)?
-            .get_password()
-            .map_err(|e| anyhow!("{account}.{field} isn't in the keychain ({e}); run `zonectl account add {account}` again"));
+        return entry(account, field)
+            .and_then(|e| Ok(e.get_password()?))
+            .map_err(|e| anyhow!("couldn't read {account}.{field} from the keychain ({e:#}); run `zonectl account add {account}` again, or use env: or op://"));
     }
     if let Some(var) = reference.strip_prefix("env:") {
         return std::env::var(var)
