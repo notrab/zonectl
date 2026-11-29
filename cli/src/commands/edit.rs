@@ -163,7 +163,7 @@ pub fn rm(cfg: &Config, args: RmArgs, json: bool) -> Result<()> {
 /// The change that takes `value` out of `current`, or all of it when `value` is
 /// `None` or the last one goes.
 fn remove(current: &RRset, value: Option<&str>) -> Result<Op> {
-    current.ensure_editable()?;
+    current.ensure_removable()?;
     let rest: Vec<String> = match value {
         None => vec![],
         Some(v) => {
@@ -211,7 +211,7 @@ fn pick_record(
     let name = name.map(|n| relative(n, &zone));
     let mut sets: Vec<RRset> = read(p.as_ref(), &zone, &[])?
         .into_iter()
-        .filter(|s| !s.is_system() && s.matches(rtype, name.as_deref()))
+        .filter(|s| (s.removable || !s.is_system()) && s.matches(rtype, name.as_deref()))
         .collect();
     if sets.is_empty() {
         bail!("{zone} has no records zonectl can remove there");

@@ -1,10 +1,10 @@
-[![zonectl: one command line for the DNS of every domain you look after](.github/cover.png)](https://notrab.github.io/zonectl/)
+[![zonectl: one command line for the DNS of every domain you look after](.github/cover.png)](https://zonectl.dev)
 
 # zonectl
 
 One CLI for the DNS of every domain you look after, wherever it's registered. Your own domains and client domains you can't move sit side by side, grouped so you can tell them apart.
 
-**Website:** [notrab.github.io/zonectl](https://notrab.github.io/zonectl/)
+**Website:** [zonectl.dev](https://zonectl.dev)
 
 ```sh
 zonectl account add bunny --provider bunny            # prompts for the API key, saves it to the OS keychain
@@ -41,7 +41,7 @@ Prebuilt binaries for macOS, Linux and Windows are on the [releases page](https:
 | `bunny` | `api_key` | Pull zone, script and redirect records show as managed |
 | `cloudflare` | `token` | Token with Zone:DNS:Edit. Updates keep the proxied flag |
 | `porkbun` | `api_key`, `secret_key` | Turn on API access per domain. Minimum TTL 600 |
-| `namecheap` | `api_key`, options `username`, `client_ip` | Allowlist your IP in the dashboard. Writes replace the whole host list, keeping records you didn't touch |
+| `namecheap` | `api_key`, options `username`, `client_ip` | Allowlist your IP in the dashboard. Writes replace the whole host list, keeping records you didn't touch. URL redirects, like a new domain's parking page, can be removed with `zonectl rm` but not created |
 | `godaddy` | `token` | Personal access token. A, AAAA, CNAME, MX, TXT, NS |
 | `route53` | `access_key_id`, `secret_access_key` | Public zones. Alias and routing-policy records show as managed. `AWS_SESSION_TOKEN` is used if set |
 | `ionos` | `api_key` | Written as `prefix.secret` |

@@ -111,7 +111,10 @@ fn to_set(h: &Attrs) -> RRset {
         h.get("ttl").and_then(|t| t.parse().ok()),
         vec![value],
     );
-    s.readonly = matches!(rtype.as_str(), "URL" | "URL301" | "FRAME" | "MXE");
+    // Redirects zonectl can't write, but can delete: a new domain's parking
+    // page is one, and it blocks an A record at the same name.
+    s.removable = matches!(rtype.as_str(), "URL" | "URL301" | "FRAME");
+    s.readonly = s.removable || rtype == "MXE";
     s
 }
 

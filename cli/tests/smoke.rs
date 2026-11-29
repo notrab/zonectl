@@ -448,6 +448,51 @@ fn namecheap_set_hosts_keeps_untouched_records() {
 }
 
 #[test]
+fn namecheap_rm_deletes_a_parking_redirect() {
+    let (url, log) = serve(|_, _, body| {
+        if body.contains("getHosts") {
+            r#"<ApiResponse Status="OK"><CommandResponse><DomainDNSGetHostsResult Domain="example.dev" EmailType="NONE">
+<host HostId="1" Name="@" Type="URL" Address="http://www.example.dev/" MXPref="10" TTL="1800" />
+<host HostId="2" Name="www" Type="CNAME" Address="parkingpage.namecheap.com." MXPref="10" TTL="1800" />
+</DomainDNSGetHostsResult></CommandResponse></ApiResponse>"#
+                .into()
+        } else {
+            r#"<ApiResponse Status="OK"><CommandResponse><DomainDNSSetHostsResult IsSuccess="true" /></CommandResponse></ApiResponse>"#.into()
+        }
+    });
+    let dir = setup(
+        "[accounts.nc]\nprovider = \"namecheap\"\noptions = { username = \"jamie\", client_ip = \"203.0.113.9\" }\n\n[domains.\"example.dev\"]\naccount = \"nc\"\n",
+    );
+    let env = [
+        ("ZONECTL_NAMECHEAP_URL", url.as_str()),
+        ("ZONECTL_NC_API_KEY", "k"),
+    ];
+
+    // Shown, and left out of exports, but not changeable.
+    let (ok, out) = zonectl(&dir.0, &env, &["records", "example.dev"]);
+    assert!(ok && out.contains("(remove only)"), "{out}");
+    let (ok, out) = zonectl(&dir.0, &env, &["export", "example.dev"]);
+    assert!(ok && !out.contains("URL"), "{out}");
+    let (ok, out) = zonectl(
+        &dir.0,
+        &env,
+        &["set", "example.dev", "URL", "@", "http://x.dev/", "--yes"],
+    );
+    assert!(!ok, "{out}");
+
+    let (ok, out) = zonectl(&dir.0, &env, &["rm", "example.dev", "URL", "@", "--yes"]);
+    assert!(ok, "{out}");
+    let log = log.lock().unwrap();
+    let set = &log
+        .iter()
+        .find(|(_, _, b)| b.contains("setHosts"))
+        .unwrap()
+        .2;
+    assert!(set.contains("HostName1=www"), "{set}");
+    assert!(!set.contains("URL") && !set.contains("HostName2"), "{set}");
+}
+
+#[test]
 fn route53_lists_and_upserts_rrsets() {
     let (url, log_handle) = serve(|method, path, _| {
         if path.starts_with("/2013-04-01/hostedzone/Z1/rrset") && method == "GET" {

@@ -14,6 +14,9 @@ pub struct RRset {
     pub values: Vec<String>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub readonly: bool,
+    /// Managed, but `rm` may still delete it, like a registrar's parking redirect.
+    #[serde(skip)]
+    pub removable: bool,
 }
 
 fn is_false(b: &bool) -> bool {
@@ -28,6 +31,7 @@ impl RRset {
             ttl,
             values,
             readonly: false,
+            removable: false,
         }
     }
 
@@ -60,6 +64,14 @@ impl RRset {
             );
         }
         Ok(())
+    }
+
+    /// Like `ensure_editable`, but lets through managed records `rm` may delete.
+    pub fn ensure_removable(&self) -> Result<()> {
+        if self.removable {
+            return Ok(());
+        }
+        self.ensure_editable()
     }
 
     /// Whether the set has type `rtype` (any case) and the relative name `name`,

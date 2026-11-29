@@ -80,7 +80,9 @@ pub fn lookup(args: LookupArgs, json: bool) -> Result<()> {
 fn print_sets(sets: &[RRset]) {
     let rows = sets.iter().flat_map(|s| {
         let ttl = s.ttl.map_or("-".into(), |t| t.to_string());
-        let name = if s.readonly {
+        let name = if s.removable {
+            format!("{} {}", s.name, color(ui::DIM, "(remove only)"))
+        } else if s.readonly {
             format!("{} {}", s.name, color(ui::DIM, "(managed)"))
         } else {
             s.name.clone()
