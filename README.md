@@ -1,8 +1,10 @@
-![zonectl: one command line for the DNS of every domain you look after](.github/cover.png)
+[![zonectl: one command line for the DNS of every domain you look after](.github/cover.png)](https://notrab.github.io/zonectl/)
 
 # zonectl
 
 One CLI for the DNS of every domain you look after, wherever it's registered. Your own domains and client domains you can't move sit side by side, grouped so you can tell them apart.
+
+**Website:** [notrab.github.io/zonectl](https://notrab.github.io/zonectl/)
 
 ```sh
 zonectl account add bunny --provider bunny            # prompts for the API key, saves it to the OS keychain
